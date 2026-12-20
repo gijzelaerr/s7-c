@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  # Pull requests run on pull_request only: a push trigger on every branch would run each
+  # change twice, and macOS runners are scarce.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build (with sanitizers on Linux and macOS)
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S . -B build
+          else
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          fi
+          cmake --build build --config Debug
+      - run: ctest --test-dir build -C Debug --output-on-failure
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Fetch the conformance corpus at CORPUS_PIN
+        run: |
+          git clone --quiet https://github.com/gijzelaerr/s7-lean .corpus
+          git -C .corpus checkout --quiet "$(cat CORPUS_PIN)"
+      - name: The decoder oracle passes the conformance corpus
+        run: |
+          oracle=$(find build -type f \( -name s7-decode-oracle -o -name s7-decode-oracle.exe \) | head -1)
+          python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" "$oracle"

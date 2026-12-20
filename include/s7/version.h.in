@@ -1,0 +1,14 @@
+/**
+ * @file
+ * The library version, set by CMake from the project version.
+ */
+#ifndef S7_VERSION_H
+#define S7_VERSION_H
+
+#define S7_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define S7_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define S7_VERSION_PATCH @PROJECT_VERSION_PATCH@
+/** The version as a string, "MAJOR.MINOR.PATCH". */
+#define S7_VERSION_STRING "@PROJECT_VERSION@"
+
+#endif

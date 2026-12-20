@@ -216,3 +216,9 @@ s7_status s7_net_accept(s7_socket listener, int timeout_ms, s7_socket *client) {
     *client = c;
     return S7_OK;
 }
+
+s7_status s7_net_wait_readable(s7_socket s, int timeout_ms) {
+    int w = wait_for(s, 0, timeout_ms);
+    if (w == 0) return S7_ERR_TIMEOUT;
+    return w > 0 ? S7_OK : S7_ERR_IO;
+}

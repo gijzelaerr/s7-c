@@ -4,6 +4,9 @@
 #include "thread.h"
 
 #include <stdlib.h>
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 typedef struct {
     s7_thread_fn fn;
@@ -40,6 +43,9 @@ void s7_thread_join(s7_thread t) {
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
 }
+
+uint64_t s7_now_ms(void) { return (uint64_t)GetTickCount64(); }
+void s7_sleep_ms(unsigned ms) { Sleep(ms); }
 #else
 void s7_mutex_init(s7_mutex *m) { pthread_mutex_init(m, NULL); }
 void s7_mutex_destroy(s7_mutex *m) { pthread_mutex_destroy(m); }
@@ -66,4 +72,16 @@ bool s7_thread_start(s7_thread *t, s7_thread_fn fn, void *argument) {
 }
 
 void s7_thread_join(s7_thread t) { pthread_join(t, NULL); }
+
+uint64_t s7_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+void s7_sleep_ms(unsigned ms) {
+    struct timespec ts = {(time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L};
+    while (nanosleep(&ts, &ts) != 0) {
+    }
+}
 #endif

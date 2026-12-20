@@ -3,6 +3,7 @@
 #define S7_THREAD_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -27,5 +28,8 @@ void s7_mutex_unlock(s7_mutex *m);
 /* Start fn(argument) on a new thread; false when it could not start. */
 bool s7_thread_start(s7_thread *t, s7_thread_fn fn, void *argument);
 void s7_thread_join(s7_thread t);
+/* A monotonic clock in milliseconds, and a sleep. */
+uint64_t s7_now_ms(void);
+void s7_sleep_ms(unsigned ms);
 
 #endif

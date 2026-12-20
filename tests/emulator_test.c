@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "s7/client.h"
+#include "s7/logo_client.h"
 
 static int failures;
 
@@ -246,6 +247,14 @@ int main(void) {
     test_blocks(c);
     s7_client_disconnect(c);
     CHECK(!s7_client_connected(c));
+    /* LOGO! addresses read DB 1 (bytes(range(256)) * 4) over a connection with explicit TSAPs. */
+    int32_t value = 0;
+    OK(s7_logo_connect(c, host, 0x1000, 0x2000, o.port, 5000));
+    OK(s7_logo_read(c, "VW10", &value));
+    CHECK(value == 0x0a0b);
+    OK(s7_logo_read(c, "V3.1", &value));
+    CHECK(value == 1);
+    s7_client_disconnect(c);
     CHECK(s7_client_db_read(c, 1, 0, (uint8_t[1]){0}, 1) == S7_ERR_NOT_CONNECTED);
     s7_client_free(c);
     if (failures) {

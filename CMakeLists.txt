@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.21...3.31)
+project(s7
+  VERSION 0.1.0
+  DESCRIPTION "An unofficial classic S7 client, server emulator and tools for Siemens PLCs"
+  HOMEPAGE_URL "https://github.com/gijzelaerr/s7-c"
+  LANGUAGES C)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(S7_C_WARNINGS -Wall -Wextra -Wpedantic -Wconversion -Werror)
+endif()
+
+add_library(s7
+  src/buffer.c
+  src/protocol.c
+  src/status.c
+  src/tags.c
+  src/values.c
+  src/szl.c
+  src/db.c
+  src/iso.c
+  src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c)
+add_library(s7::s7 ALIAS s7)
+target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                     $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
+                                     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+set_target_properties(s7 PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}
+                                    WINDOWS_EXPORT_ALL_SYMBOLS ON)
+configure_file(include/s7/version.h.in include/s7/version.h @ONLY)
+target_compile_options(s7 PRIVATE ${S7_C_WARNINGS})
+if(WIN32)
+  target_link_libraries(s7 PUBLIC ws2_32)
+  target_compile_definitions(s7 PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
+endif()
+
+add_executable(s7-decode-oracle tools/decode_oracle.c tools/oracle_kinds.c tools/oracle_more.c tools/oracle_ppi.c)
+target_link_libraries(s7-decode-oracle PRIVATE s7)
+target_compile_options(s7-decode-oracle PRIVATE ${S7_C_WARNINGS})
+
+enable_testing()
+add_executable(s7-test-codecs tests/test_codecs.c)
+target_link_libraries(s7-test-codecs PRIVATE s7)
+target_compile_options(s7-test-codecs PRIVATE ${S7_C_WARNINGS})
+add_test(NAME codecs COMMAND s7-test-codecs)

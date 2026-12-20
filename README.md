@@ -11,6 +11,8 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
   split to the negotiated PDU, multi-item reads through the read optimizer, tags, SZL and CPU
   information, the diagnostic buffer, the PLC clock, session passwords, block lists and information,
   upload, download, delete and PLC control
+- The server emulator on TCP (`s7/server_io.h`, one thread per client) and `s7-server`, which serves
+  the areas of `integration/emulator.py`
 - `s7-cli`, the command-line tool of s7-lean's [CLI contract](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)
 - TPKT/COTP (also routed connections), S7 jobs and replies, USER_DATA and SZL, upload and download,
   PLC control and block information
@@ -19,13 +21,14 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 - LOGO! VM addresses, Partner BSEND/USEND frames and reassembly, PPI frames and the PPI exchange,
   DCP Identify frames
 - The server emulator's protocol core (memory areas, USER_DATA, PLC control, upload and download, the
-  ISO connection), without I/O
+  ISO connection), also usable without I/O
 - Every codec checked against all 56 kinds of the [s7-lean](https://github.com/gijzelaerr/s7-lean)
   conformance corpus on Linux, macOS and Windows
 
-CI also runs the client and `s7-cli` against python-snap7's server emulator and compares the request
-bytes with python-snap7's. The server's network loop, Partner and PPI I/O, DCP discovery over a raw
-socket and a C++17 wrapper are in progress.
+CI also runs the client and `s7-cli` against python-snap7's server emulator, runs the same client
+tests and python-snap7's client against `s7-server`, and compares the request bytes with
+python-snap7's. Partner and PPI I/O, DCP discovery over a raw socket and a C++17 wrapper are in
+progress.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has not been tested against a

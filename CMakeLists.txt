@@ -26,7 +26,7 @@ add_library(s7
   src/db.c
   src/iso.c
   src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c
-  src/net.c src/client.c)
+  src/net.c src/client.c src/thread.c src/server_io.c)
 add_library(s7::s7 ALIAS s7)
 target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                      $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
@@ -35,6 +35,9 @@ set_target_properties(s7 PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJE
                                     WINDOWS_EXPORT_ALL_SYMBOLS ON)
 configure_file(include/s7/version.h.in include/s7/version.h @ONLY)
 target_compile_options(s7 PRIVATE ${S7_C_WARNINGS})
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(s7 PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(s7 PUBLIC ws2_32)
   target_compile_definitions(s7 PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
@@ -43,6 +46,10 @@ endif()
 add_executable(s7-decode-oracle tools/decode_oracle.c tools/oracle_kinds.c tools/oracle_more.c tools/oracle_ppi.c)
 target_link_libraries(s7-decode-oracle PRIVATE s7)
 target_compile_options(s7-decode-oracle PRIVATE ${S7_C_WARNINGS})
+
+add_executable(s7-server tools/s7_server.c)
+target_link_libraries(s7-server PRIVATE s7)
+target_compile_options(s7-server PRIVATE ${S7_C_WARNINGS})
 
 add_executable(s7-cli tools/s7_cli.c)
 target_link_libraries(s7-cli PRIVATE s7)
@@ -64,3 +71,8 @@ add_executable(s7-test-requests tests/test_requests.c)
 target_link_libraries(s7-test-requests PRIVATE s7)
 target_compile_options(s7-test-requests PRIVATE ${S7_C_WARNINGS})
 add_test(NAME requests COMMAND s7-test-requests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/requests.txt)
+
+add_executable(s7-test-server tests/test_server.c)
+target_link_libraries(s7-test-server PRIVATE s7)
+target_compile_options(s7-test-server PRIVATE ${S7_C_WARNINGS})
+add_test(NAME server COMMAND s7-test-server)

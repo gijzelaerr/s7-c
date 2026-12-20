@@ -1,5 +1,6 @@
 """Run the C emulator test and the s7-cli checks against python-snap7's server emulator, then the C
-emulator test and python-snap7's client against s7-server, the C emulator.
+emulator test and python-snap7's client against s7-server, the C emulator, and python-snap7's Partner
+against the C partner.
 
 python-snap7 must be importable (CI installs the commit in SNAP7_PIN). Build first; the build
 directory is ``build`` unless S7_BUILD names another one. Each suite gets a fresh server: the
@@ -55,6 +56,9 @@ def main() -> int:
         status = with_server(server, suite)
         if status != 0:
             return status
+    status = subprocess.call([sys.executable, str(ROOT / "integration" / "partner_interop.py")], cwd=ROOT)
+    if status != 0:
+        return status
     env = dict(os.environ, S7_CLI=os.environ.get("S7_CLI") or find(build, "s7-cli"))
     return subprocess.call([sys.executable, str(ROOT / "integration" / "cli.py")], cwd=ROOT, env=env)
 

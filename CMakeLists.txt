@@ -26,7 +26,7 @@ add_library(s7
   src/db.c
   src/iso.c
   src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c
-  src/net.c src/client.c src/thread.c src/server_io.c)
+  src/net.c src/iso_io.c src/client.c src/thread.c src/server_io.c src/partner_io.c src/logo_client.c)
 add_library(s7::s7 ALIAS s7)
 target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                      $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
@@ -50,6 +50,10 @@ target_compile_options(s7-decode-oracle PRIVATE ${S7_C_WARNINGS})
 add_executable(s7-server tools/s7_server.c)
 target_link_libraries(s7-server PRIVATE s7)
 target_compile_options(s7-server PRIVATE ${S7_C_WARNINGS})
+
+add_executable(s7-partner-peer tools/partner_peer.c)
+target_link_libraries(s7-partner-peer PRIVATE s7)
+target_compile_options(s7-partner-peer PRIVATE ${S7_C_WARNINGS})
 
 add_executable(s7-cli tools/s7_cli.c)
 target_link_libraries(s7-cli PRIVATE s7)
@@ -76,3 +80,8 @@ add_executable(s7-test-server tests/test_server.c)
 target_link_libraries(s7-test-server PRIVATE s7)
 target_compile_options(s7-test-server PRIVATE ${S7_C_WARNINGS})
 add_test(NAME server COMMAND s7-test-server)
+
+add_executable(s7-test-partner tests/test_partner.c)
+target_link_libraries(s7-test-partner PRIVATE s7)
+target_compile_options(s7-test-partner PRIVATE ${S7_C_WARNINGS})
+add_test(NAME partner COMMAND s7-test-partner)

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "s7/client.h"
+#include "s7/logo_client.h"
 #include "s7/server_io.h"
 
 static int failures;
@@ -48,6 +49,23 @@ int main(void) {
     s7_cpu_status state;
     CHECK(s7_client_get_cpu_state(client, &state) == S7_OK && state == S7_CPU_STATUS_STOP);
     CHECK(s7_client_plc_hot_start(client) == S7_OK && s7_server_cpu_state(server) == S7_SERVER_CPU_RUN);
+
+    /* LOGO! VM addresses live in DB 1, reached with explicit TSAPs. */
+    CHECK(s7_server_register_area(server, S7_AREA_DB, 1, NULL, 64, false) == S7_OK);
+    s7_client *logo = s7_client_new();
+    CHECK(s7_logo_connect(logo, "127.0.0.1", 0x1000, 0x2000, port, 5000) == S7_OK);
+    int32_t value = 0;
+    CHECK(s7_logo_write(logo, "VW20", -1234) == S7_OK);
+    CHECK(s7_logo_read(logo, "VW20", &value) == S7_OK && value == -1234);
+    CHECK(s7_logo_write(logo, "V10.3", 1) == S7_OK && s7_logo_write(logo, "V10.0", 1) == S7_OK);
+    CHECK(s7_logo_write(logo, "V10.3", 0) == S7_OK);
+    CHECK(s7_logo_read(logo, "V10", &value) == S7_OK && value == 1);
+    CHECK(s7_logo_read(logo, "V10.0", &value) == S7_OK && value == 1);
+    CHECK(s7_logo_write(logo, "VD30", 70000) == S7_OK);
+    CHECK(s7_logo_read(logo, "VD30", &value) == S7_OK && value == 70000);
+    CHECK(s7_logo_write(logo, "V5", 256) == S7_ERR_RANGE);
+    CHECK(s7_logo_read(logo, "X1", &value) != S7_OK);
+    s7_client_free(logo);
 
     s7_server_stop(server);
     CHECK(!s7_server_running(server));

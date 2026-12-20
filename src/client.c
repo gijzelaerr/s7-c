@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "buffer.h"
+#include "iso_io.h"
 #include "net.h"
 #include "s7/optimizer.h"
 
@@ -67,65 +68,14 @@ void s7_client_set_timeout(s7_client *c, int timeout_ms) {
 /* ---- ISO transport ---- */
 
 static s7_status send_tpdu(s7_client *c, const uint8_t *tpdu, size_t size) {
-    s7_bytes frame;
-    S7_TRY(s7_encode_tpkt(tpdu, size, &frame));
-    s7_status st = s7_net_send_all(c->socket, frame.data, frame.size, c->timeout_ms);
-    s7_bytes_free(&frame);
-    return st;
-}
-
-/* Read one TPKT frame's payload (the TPDU). */
-static s7_status receive_tpdu(s7_client *c, s7_buf *tpdu) {
-    uint8_t header[4];
-    S7_TRY(s7_net_recv_exact(c->socket, header, 4, c->timeout_ms));
-    size_t length;
-    S7_TRY(s7_tpkt_length(header, 4, &length));
-    s7_buf_clear(tpdu);
-    if (!s7_buf_reserve(tpdu, length - 4)) return S7_ERR_NO_MEMORY;
-    S7_TRY(s7_net_recv_exact(c->socket, tpdu->data, length - 4, c->timeout_ms));
-    tpdu->size = length - 4;
-    return S7_OK;
+    return s7_iso_send_tpdu(c->socket, tpdu, size, c->timeout_ms);
 }
 
 static s7_status send_pdu(s7_client *c, const uint8_t *pdu, size_t size) {
-    s7_bytes dt;
-    S7_TRY(s7_encode_cotp_dt(pdu, size, &dt));
-    s7_status st = send_tpdu(c, dt.data, dt.size);
-    s7_bytes_free(&dt);
-    return st;
+    return s7_iso_send_pdu(c->socket, pdu, size, c->timeout_ms);
 }
 
-/* Receive one S7 PDU, joining data TPDUs until the end of the TSDU. */
-static s7_status receive_pdu(s7_client *c, s7_bytes *pdu) {
-    s7_buf tpdu, joined;
-    s7_buf_init(&tpdu);
-    s7_buf_init(&joined);
-    s7_status st;
-    for (;;) {
-        st = receive_tpdu(c, &tpdu);
-        if (st != S7_OK) break;
-        const uint8_t *data;
-        size_t size;
-        bool last;
-        st = s7_decode_cotp_dt(tpdu.data, tpdu.size, &data, &size, &last);
-        if (st != S7_OK) {
-            st = S7_ERR_PROTOCOL;
-            break;
-        }
-        s7_buf_append(&joined, data, size);
-        if (joined.size > 1024u * 1024u) {
-            st = S7_ERR_PROTOCOL;
-            break;
-        }
-        if (last) break;
-    }
-    s7_buf_free(&tpdu);
-    if (st != S7_OK) {
-        s7_buf_free(&joined);
-        return st;
-    }
-    return s7_buf_take(&joined, pdu);
-}
+static s7_status receive_pdu(s7_client *c, s7_bytes *pdu) { return s7_iso_recv_pdu(c->socket, pdu, c->timeout_ms); }
 
 /* An I/O failure leaves the connection in an unknown state: close it. */
 static s7_status io_failed(s7_client *c, s7_status st) {
@@ -175,21 +125,19 @@ s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
     S7_TRY(s7_net_connect(o->host, o->port, o->timeout_ms, &c->socket));
     uint16_t remote = o->remote_tsap ? o->remote_tsap : s7_rack_slot_tsap(o->connection_type, o->rack, o->slot);
     uint8_t remote_bytes[2] = {(uint8_t)(remote >> 8), (uint8_t)remote};
-    s7_bytes cr;
-    s7_buf tpdu;
-    s7_buf_init(&tpdu);
+    s7_bytes cr, tpdu = {NULL, 0};
     s7_status st = s7_encode_cotp_cr(1, o->local_tsap, remote_bytes, 2, S7_TPDU_1024, o->route, &cr);
     if (st == S7_OK) {
         st = send_tpdu(c, cr.data, cr.size);
         s7_bytes_free(&cr);
     }
-    if (st == S7_OK) st = receive_tpdu(c, &tpdu);
+    if (st == S7_OK) st = s7_iso_recv_tpdu(c->socket, &tpdu, c->timeout_ms);
     if (st == S7_OK) {
         uint16_t peer;
         size_t tpdu_size = 1024;
         if (s7_decode_cotp_cc(tpdu.data, tpdu.size, &peer, &tpdu_size) != S7_OK) st = S7_ERR_PROTOCOL;
     }
-    s7_buf_free(&tpdu);
+    s7_bytes_free(&tpdu);
     if (st != S7_OK) {
         s7_client_disconnect(c);
         return st;

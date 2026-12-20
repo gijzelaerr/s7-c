@@ -28,6 +28,8 @@ s7_status s7_net_recv_exact(s7_socket s, uint8_t *data, size_t size, int timeout
    of the stream. */
 s7_status s7_net_recv_some(s7_socket s, uint8_t *data, size_t size, int timeout_ms, size_t *got);
 void s7_net_close(s7_socket s);
+/* Wait until data (or the end of the stream) can be read: S7_ERR_TIMEOUT when none came in time. */
+s7_status s7_net_wait_readable(s7_socket s, int timeout_ms);
 /* Listen on address:port (port 0 picks one; *bound_port gets it). */
 s7_status s7_net_listen(const char *address, uint16_t port, s7_socket *out, uint16_t *bound_port);
 /* Accept a client within timeout_ms: S7_ERR_TIMEOUT when none came. */

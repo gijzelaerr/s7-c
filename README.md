@@ -16,6 +16,10 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 - Partner connections (`s7/partner_io.h`): active or passive, BSEND blocks and USEND frames,
   synchronous and asynchronous, interoperating with python-snap7's Partner
 - A LOGO! client (`s7/logo_client.h`) for VM addresses such as `V10.3` and `VW20`
+- An S7-200 PPI client (`s7/ppi_client.h`) over a serial port (8E1, POSIX and Windows) or any port
+  callbacks
+- PROFINET DCP discovery (`s7/discovery_io.h`): Identify-All and Identify over a Linux raw socket or
+  your own Ethernet link callbacks
 - `s7-cli`, the command-line tool of s7-lean's [CLI contract](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)
 - TPKT/COTP (also routed connections), S7 jobs and replies, USER_DATA and SZL, upload and download,
   PLC control and block information
@@ -30,8 +34,8 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 
 CI also runs the client and `s7-cli` against python-snap7's server emulator, runs the same client
 tests and python-snap7's client against `s7-server`, and compares the request bytes with
-python-snap7's, and runs python-snap7's Partner against the C partner both ways. PPI over a serial
-port, DCP discovery over a raw socket and a C++17 wrapper are in progress.
+python-snap7's, and runs python-snap7's Partner against the C partner both ways. A C++17 wrapper is in
+progress.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has not been tested against a

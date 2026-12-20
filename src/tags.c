@@ -35,9 +35,9 @@ static span strip(span s) {
     return s;
 }
 
-static bool has(span s, char c) { return memchr(s.p, c, s.n) != NULL; }
+static bool has(span s, char c) { return s.n > 0 && memchr(s.p, c, s.n) != NULL; }
 
-static bool eq(span s, const char *text) { return strlen(text) == s.n && memcmp(s.p, text, s.n) == 0; }
+static bool eq(span s, const char *text) { return strlen(text) == s.n && (s.n == 0 || memcmp(s.p, text, s.n) == 0); }
 
 static bool starts(span s, const char *text) {
     size_t n = strlen(text);

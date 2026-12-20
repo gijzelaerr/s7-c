@@ -25,7 +25,8 @@ add_library(s7
   src/szl.c
   src/db.c
   src/iso.c
-  src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c)
+  src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c
+  src/net.c src/client.c)
 add_library(s7::s7 ALIAS s7)
 target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                      $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
@@ -43,8 +44,23 @@ add_executable(s7-decode-oracle tools/decode_oracle.c tools/oracle_kinds.c tools
 target_link_libraries(s7-decode-oracle PRIVATE s7)
 target_compile_options(s7-decode-oracle PRIVATE ${S7_C_WARNINGS})
 
+add_executable(s7-cli tools/s7_cli.c)
+target_link_libraries(s7-cli PRIVATE s7)
+target_compile_options(s7-cli PRIVATE ${S7_C_WARNINGS})
+
 enable_testing()
 add_executable(s7-test-codecs tests/test_codecs.c)
 target_link_libraries(s7-test-codecs PRIVATE s7)
 target_compile_options(s7-test-codecs PRIVATE ${S7_C_WARNINGS})
 add_test(NAME codecs COMMAND s7-test-codecs)
+
+add_executable(s7-test-emulator tests/emulator_test.c)
+target_link_libraries(s7-test-emulator PRIVATE s7)
+target_compile_options(s7-test-emulator PRIVATE ${S7_C_WARNINGS})
+add_test(NAME emulator COMMAND s7-test-emulator)
+set_tests_properties(emulator PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(s7-test-requests tests/test_requests.c)
+target_link_libraries(s7-test-requests PRIVATE s7)
+target_compile_options(s7-test-requests PRIVATE ${S7_C_WARNINGS})
+add_test(NAME requests COMMAND s7-test-requests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/requests.txt)

@@ -846,3 +846,171 @@ s7_status s7_encode_download_ended(uint16_t reference, s7_bytes *out) {
     uint8_t parameters[1] = {S7_FUNC_DOWNLOAD_ENDED};
     return s7_encode_ack_data(reference, parameters, 1, NULL, 0, out);
 }
+
+/* --- reads and writes with a word length -------------------------------------------------- */
+
+size_t s7_word_length_size(s7_word_length wl) {
+    switch (wl) {
+    case S7_WL_BIT:
+    case S7_WL_BYTE:
+    case S7_WL_CHAR: return 1;
+    case S7_WL_WORD:
+    case S7_WL_INT:
+    case S7_WL_COUNTER:
+    case S7_WL_TIMER: return 2;
+    case S7_WL_DWORD:
+    case S7_WL_DINT:
+    case S7_WL_REAL: return 4;
+    }
+    return 0;
+}
+
+s7_word_length s7_area_word_length(s7_area area) {
+    return area == S7_AREA_TM ? S7_WL_TIMER : area == S7_AREA_CT ? S7_WL_COUNTER : S7_WL_BYTE;
+}
+
+static bool wl_element_addressed(s7_word_length wl) {
+    return wl == S7_WL_BIT || wl == S7_WL_COUNTER || wl == S7_WL_TIMER;
+}
+
+s7_status s7_check_address_range(uint32_t start, s7_word_length wl, uint64_t count) {
+    size_t width = s7_word_length_size(wl);
+    if (width == 0) return S7_ERR_ARGUMENT;
+    uint64_t n = count ? count : 1;
+    if (wl_element_addressed(wl)) return (uint64_t)start + n - 1 <= 0xFFFFFF ? S7_OK : S7_ERR_RANGE;
+    return (uint64_t)start + n * width - 1 <= 0xFFFFFF / 8 ? S7_OK : S7_ERR_RANGE;
+}
+
+static s7_status wl_address(s7_area area, uint16_t db, uint32_t start, s7_word_length wl, uint64_t count,
+                            uint8_t out[12]) {
+    if (!s7_area_valid(area)) return S7_ERR_ARGUMENT;
+    if (count > 0xFFFF) return S7_ERR_RANGE;
+    S7_TRY(s7_check_address_range(start, wl, count));
+    uint32_t address = wl_element_addressed(wl) ? start : start * 8;
+    out[0] = 0x12;
+    out[1] = 0x0a;
+    out[2] = 0x10;
+    out[3] = (uint8_t)wl;
+    s7_put_u16(out + 4, (uint16_t)count);
+    s7_put_u16(out + 6, area == S7_AREA_DB ? db : 0);
+    out[8] = (uint8_t)area;
+    out[9] = (uint8_t)(address >> 16);
+    out[10] = (uint8_t)(address >> 8);
+    out[11] = (uint8_t)address;
+    return S7_OK;
+}
+
+s7_status s7_encode_read_wl(uint16_t reference, s7_area area, uint16_t db_number, uint32_t start, s7_word_length wl,
+                            uint32_t count, s7_bytes *out) {
+    out->data = NULL;
+    out->size = 0;
+    uint8_t parameters[14] = {S7_FUNC_READ, 1};
+    S7_TRY(wl_address(area, db_number, start, wl, count, parameters + 2));
+    return s7_encode_job(reference, parameters, 14, NULL, 0, out);
+}
+
+static uint8_t wl_transport(s7_word_length wl) {
+    switch (wl) {
+    case S7_WL_BIT: return S7_TS_BIT;
+    case S7_WL_CHAR:
+    case S7_WL_COUNTER:
+    case S7_WL_TIMER: return S7_TS_OCTET;
+    case S7_WL_INT:
+    case S7_WL_DINT: return S7_TS_INT;
+    case S7_WL_REAL: return S7_TS_REAL;
+    default: return S7_TS_BYTE;
+    }
+}
+
+s7_status s7_encode_write_wl(uint16_t reference, s7_area area, uint16_t db_number, uint32_t start, s7_word_length wl,
+                             const uint8_t *data, size_t size, s7_bytes *out) {
+    out->data = NULL;
+    out->size = 0;
+    size_t width = s7_word_length_size(wl);
+    if (width == 0 || size % width != 0 || (size && !data)) return S7_ERR_ARGUMENT;
+    uint8_t parameters[14] = {S7_FUNC_WRITE, 1};
+    S7_TRY(wl_address(area, db_number, start, wl, size / width, parameters + 2));
+    uint8_t transport = wl_transport(wl);
+    uint64_t length = (transport == S7_TS_BIT || transport == S7_TS_REAL || transport == S7_TS_OCTET) ? size : (uint64_t)size * 8;
+    if (length > 0xFFFF || size + 4 > S7_MAX_SECTION) return S7_ERR_RANGE;
+    s7_buf section;
+    s7_buf_init(&section);
+    s7_buf_u8(&section, 0);
+    s7_buf_u8(&section, transport);
+    s7_buf_u16(&section, (uint16_t)length);
+    s7_buf_append(&section, data, size);
+    s7_status status = section.failed ? S7_ERR_NO_MEMORY
+                                      : s7_encode_job(reference, parameters, 14, section.data, section.size, out);
+    s7_buf_free(&section);
+    return status;
+}
+
+s7_status s7_decode_read_wl(const s7_response *response, uint16_t reference, s7_word_length wl, uint32_t count,
+                            const uint8_t **payload, size_t *size, uint8_t *item_code) {
+    if (item_code) *item_code = 0xff;
+    S7_TRY(item_parameters(response, reference, S7_FUNC_READ, 1));
+    if (response->data_size < 4) return S7_ERR_TRUNCATED;
+    const uint8_t *d = response->data;
+    if (d[0] != 0xff) {
+        if (item_code) *item_code = d[0];
+        return S7_ERR_PLC;
+    }
+    size_t width = s7_word_length_size(wl);
+    if (width == 0) return S7_ERR_ARGUMENT;
+    uint64_t expected = (uint64_t)width * count;
+    if (response->data_size - 4 != expected) return S7_ERR_MALFORMED;
+    uint64_t expected_length = wl == S7_WL_BIT ? count : expected;
+    if (d[1] == S7_TS_BYTE || d[1] == S7_TS_INT)
+        expected_length = expected * 8;
+    else if (!(d[1] == S7_TS_BIT || d[1] == 0x06 || d[1] == S7_TS_REAL || d[1] == S7_TS_OCTET))
+        return S7_ERR_MALFORMED;
+    if (s7_get_u16(d + 2) != expected_length) return S7_ERR_MALFORMED;
+    *payload = d + 4;
+    *size = (size_t)expected;
+    return S7_OK;
+}
+
+s7_status s7_encode_multi_read(uint16_t reference, const s7_range *ranges, size_t count, s7_bytes *out) {
+    out->data = NULL;
+    out->size = 0;
+    if (count == 0 || count > 255) return S7_ERR_ARGUMENT;
+    s7_buf p;
+    s7_buf_init(&p);
+    s7_buf_u8(&p, S7_FUNC_READ);
+    s7_buf_u8(&p, (uint8_t)count);
+    s7_status status = S7_OK;
+    for (size_t i = 0; i < count && status == S7_OK; i++) {
+        uint8_t spec[12];
+        status = wl_address(ranges[i].area, ranges[i].db_number, ranges[i].start, S7_WL_BYTE, ranges[i].count, spec);
+        s7_buf_append(&p, spec, 12);
+    }
+    if (status == S7_OK) status = p.failed ? S7_ERR_NO_MEMORY : s7_encode_job(reference, p.data, p.size, NULL, 0, out);
+    s7_buf_free(&p);
+    return status;
+}
+
+s7_status s7_decode_multi_read(const s7_response *response, uint16_t reference, size_t count, const uint8_t **data,
+                               size_t *sizes, size_t *failed, uint8_t *item_code) {
+    S7_TRY(item_parameters(response, reference, S7_FUNC_READ, count));
+    const uint8_t *d = response->data;
+    size_t n = response->data_size, at = 0;
+    if (n == 0) return S7_ERR_MALFORMED;
+    for (size_t i = 0; i < count; i++) {
+        if (at + 4 > n) return S7_ERR_TRUNCATED;
+        uint8_t code = d[at], transport = d[at + 1];
+        size_t length = s7_get_u16(d + at + 2);
+        at += 4;
+        if (code != 0xff) {
+            if (failed) *failed = i;
+            if (item_code) *item_code = code;
+            return S7_ERR_PLC;
+        }
+        size_t bytes = transport == S7_TS_BYTE ? length / 8 : length;
+        if (at + bytes > n) return S7_ERR_TRUNCATED;
+        data[i] = d + at;
+        sizes[i] = bytes;
+        at += bytes;
+        if (i + 1 < count && bytes % 2) at++;
+    }
+    return S7_OK;
+}

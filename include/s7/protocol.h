@@ -198,6 +198,45 @@ s7_status s7_decode_write_many(const s7_response *response, uint16_t reference, 
 /** Decode a single-item write acknowledgement; a failure code is S7_ERR_PLC with it in `code`. */
 s7_status s7_decode_write(const s7_response *response, uint16_t reference, uint8_t *code);
 
+/* --- reads and writes with a word length (python-snap7's read_area/write_area) ---------- */
+
+/** The word length of an item (python-snap7's S7WordLen): the unit of its start and count. */
+typedef enum s7_word_length {
+    S7_WL_BIT = 0x01,     /**< start is a bit address (byte * 8 + bit); each element is one byte holding 0 or 1 */
+    S7_WL_BYTE = 0x02,
+    S7_WL_CHAR = 0x03,
+    S7_WL_WORD = 0x04,
+    S7_WL_INT = 0x05,
+    S7_WL_DWORD = 0x06,
+    S7_WL_DINT = 0x07,
+    S7_WL_REAL = 0x08,
+    S7_WL_COUNTER = 0x1c, /**< start is a counter number */
+    S7_WL_TIMER = 0x1d    /**< start is a timer number */
+} s7_word_length;
+
+/** Bytes per element of a word length (0 for an unknown one). */
+size_t s7_word_length_size(s7_word_length word_length);
+/** The word length python-snap7 uses for an area when none is given: TIMER, COUNTER or BYTE. */
+s7_word_length s7_area_word_length(s7_area area);
+/** Whether `count` elements from `start` fit the 24-bit address field (python-snap7's check_address_range). */
+s7_status s7_check_address_range(uint32_t start, s7_word_length word_length, uint64_t count);
+/** python-snap7's build_read_request: one item of `count` elements (at most 65535). */
+s7_status s7_encode_read_wl(uint16_t reference, s7_area area, uint16_t db_number, uint32_t start,
+                            s7_word_length word_length, uint32_t count, s7_bytes *out);
+/** python-snap7's build_write_request: `size` must be a multiple of the element size. */
+s7_status s7_encode_write_wl(uint16_t reference, s7_area area, uint16_t db_number, uint32_t start,
+                             s7_word_length word_length, const uint8_t *data, size_t size, s7_bytes *out);
+/** python-snap7's extract_read_data: the reply to s7_encode_read_wl() of `count` elements; a failed item
+ * is S7_ERR_PLC with its return code in `*item_code`. */
+s7_status s7_decode_read_wl(const s7_response *response, uint16_t reference, s7_word_length word_length,
+                            uint32_t count, const uint8_t **payload, size_t *size, uint8_t *item_code);
+/** python-snap7's build_multi_read_request: byte items `(area, db, start, length)`. */
+s7_status s7_encode_multi_read(uint16_t reference, const s7_range *ranges, size_t count, s7_bytes *out);
+/** python-snap7's extract_multi_read_data: one payload per item; a failed item is S7_ERR_PLC with its index in
+ * `*failed` and its return code in `*item_code`. */
+s7_status s7_decode_multi_read(const s7_response *response, uint16_t reference, size_t count, const uint8_t **data,
+                               size_t *sizes, size_t *failed, uint8_t *item_code);
+
 /* --- USER_DATA ------------------------------------------------------------------------ */
 
 /** A USER_DATA PDU with these sections. */

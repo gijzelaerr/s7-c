@@ -7,6 +7,11 @@ written in C11 with no dependencies. It follows [python-snap7](https://github.co
 and aims to cover everything python-snap7 ships: the client, the server emulator, LOGO!, Partner
 (BSEND/USEND), S7-200 PPI and PROFINET DCP discovery.
 
+- A blocking TCP client with python-snap7's operations: area, DB, counter and timer reads and writes
+  split to the negotiated PDU, multi-item reads through the read optimizer, tags, SZL and CPU
+  information, the diagnostic buffer, the PLC clock, session passwords, block lists and information,
+  upload, download, delete and PLC control
+- `s7-cli`, the command-line tool of s7-lean's [CLI contract](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)
 - TPKT/COTP (also routed connections), S7 jobs and replies, USER_DATA and SZL, upload and download,
   PLC control and block information
 - Tag addresses (PLC4X and nodeS7), typed values, DB specifications, SZL records, the diagnostic buffer
@@ -18,7 +23,9 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 - Every codec checked against all 56 kinds of the [s7-lean](https://github.com/gijzelaerr/s7-lean)
   conformance corpus on Linux, macOS and Windows
 
-The TCP client, the server's network loop, the serial PPI transport and a C++17 wrapper are in progress.
+CI also runs the client and `s7-cli` against python-snap7's server emulator and compares the request
+bytes with python-snap7's. The server's network loop, Partner and PPI I/O, DCP discovery over a raw
+socket and a C++17 wrapper are in progress.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has not been tested against a
@@ -35,21 +42,32 @@ ctest --test-dir build
 ## Quick start
 
 ```c
-#include <s7/protocol.h>
+#include <s7/client.h>
 
-/* The S7 job that reads 4 bytes of DB 1 at offset 0, ready to send in a COTP data frame. */
-s7_bytes request;
-if (s7_encode_db_read(1, 1, 0, 4, &request) == S7_OK) {
+s7_connect_options options;
+s7_connect_options_init(&options);
+options.host = "192.168.1.10";
+options.slot = 2; /* 1 for S7-1200/1500 */
+
+s7_client *client = s7_client_new();
+uint8_t data[4];
+if (s7_client_connect(client, &options) == S7_OK && s7_client_db_read(client, 1, 0, data, sizeof data) == S7_OK) {
     /* ... */
-    s7_bytes_free(&request);
 }
+s7_client_free(client);
+```
+
+```console
+s7-cli --host 192.168.1.10 read db 1 0 4
+s7-cli --host 192.168.1.10 --allow-write write db 1 0 01020304
 ```
 
 ## Documentation
 
 The headers in [`include/s7/`](include/s7) document every function. [CORPUS_PIN](CORPUS_PIN) names
 the s7-lean commit whose conformance corpus CI checks, and [CORPUS_KINDS](CORPUS_KINDS) the kinds it
-checks; a scheduled workflow opens a pull request when the corpus changes.
+checks; a scheduled workflow opens a pull request when the corpus changes. [SNAP7_PIN](SNAP7_PIN) names
+the python-snap7 commit whose emulator and request bytes CI checks against (`integration/`).
 
 ## Related projects
 

@@ -1,7 +1,7 @@
 PROJECT_NAME           = s7-c
 PROJECT_BRIEF          = "An unofficial classic S7 library for Siemens PLCs, in C and C++"
 OUTPUT_DIRECTORY       = build-docs
-INPUT                  = README.md docs include/s7
+INPUT                  = README.md CHANGELOG.md docs include/s7
 FILE_PATTERNS          = *.h *.hpp *.md
 USE_MDFILE_AS_MAINPAGE = README.md
 EXCLUDE_SYMBOLS        = S7_*_H detail

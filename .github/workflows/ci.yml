@@ -54,3 +54,39 @@ jobs:
         run: python integration/request_vectors.py --check
       - name: Client, s7-cli and s7-server against python-snap7
         run: python integration/run.py
+
+  docs:
+    name: API documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y doxygen
+      - name: Doxygen (warnings are errors)
+        run: doxygen
+      - uses: actions/upload-artifact@v7
+        with:
+          name: api-docs
+          path: build-docs/html
+
+  install:
+    name: Install and use as a package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          cmake --install build --prefix "$RUNNER_TEMP/prefix"
+      - name: A consumer finds it with find_package and pkg-config
+        run: |
+          cmake -S tests/consumer -B build-consumer -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build build-consumer
+          build-consumer/consumer-c
+          build-consumer/consumer-cpp
+          command -v pkg-config || { sudo apt-get update && sudo apt-get install -y pkg-config; }
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/prefix/lib/pkgconfig"
+          flags=$(pkg-config --cflags --libs --static s7)
+          echo "pkg-config: $flags"
+          cc tests/consumer/main.c $flags -o consumer-pc
+          ./consumer-pc

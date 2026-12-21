@@ -117,3 +117,42 @@ if(S7_CXX)
   target_compile_options(s7-test-cpp PRIVATE ${S7_CXX_WARNINGS})
   add_test(NAME cpp COMMAND s7-test-cpp)
 endif()
+
+# Installation: the library, the headers, the tools and a CMake package, so that find_package(s7) gives
+# s7::s7 (C) and s7::cpp (C++).
+set_target_properties(s7_cpp PROPERTIES EXPORT_NAME cpp)
+install(TARGETS s7 s7_cpp EXPORT s7-targets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS s7-cli s7-server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY include/s7 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/include/s7/version.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/s7)
+set(S7_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/s7)
+install(EXPORT s7-targets NAMESPACE s7:: DESTINATION ${S7_CMAKE_DIR})
+configure_package_config_file(cmake/s7-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/s7-config.cmake
+                              INSTALL_DESTINATION ${S7_CMAKE_DIR})
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/s7-config-version.cmake COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7-config.cmake ${CMAKE_CURRENT_BINARY_DIR}/s7-config-version.cmake
+        DESTINATION ${S7_CMAKE_DIR})
+# Relative to the .pc file, so that `cmake --install --prefix DIR` gives a working file.
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" OR IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+  set(S7_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+  set(S7_PC_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}")
+  set(S7_PC_INCLUDEDIR "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+else()
+  file(RELATIVE_PATH S7_PC_UP "/root/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/root")
+  string(REGEX REPLACE "/$" "" S7_PC_UP "${S7_PC_UP}")
+  set(S7_PC_PREFIX "\${pcfiledir}/${S7_PC_UP}")
+  set(S7_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+  set(S7_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
+if(WIN32)
+  set(S7_PC_LIBS_PRIVATE "-lws2_32")
+else()
+  set(S7_PC_LIBS_PRIVATE "-lpthread")
+endif()
+configure_file(cmake/s7.pc.in ${CMAKE_CURRENT_BINARY_DIR}/s7.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/s7.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})

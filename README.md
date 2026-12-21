@@ -45,10 +45,16 @@ python-snap7's, and runs python-snap7's Partner against the C partner both ways.
 ## Install
 
 ```console
-cmake -S . -B build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build
+cmake --install build --prefix /usr/local
 ```
+
+This installs the library, the headers, `s7-cli`, `s7-server`, a CMake package and a pkg-config file.
+Use it with `find_package(s7)` and `target_link_libraries(app PRIVATE s7::s7)` (or `s7::cpp` for the C++
+wrapper), or with `pkg-config --cflags --libs s7`. A project can also add this repository with
+`add_subdirectory()` or `FetchContent`.
 
 ## Quick start
 
@@ -87,7 +93,13 @@ s7-cli --host 192.168.1.10 --allow-write write db 1 0 01020304
 
 ## Documentation
 
-The headers in [`include/s7/`](include/s7) document every function. [CORPUS_PIN](CORPUS_PIN) names
+- [docs/usage.md](docs/usage.md): the client, LOGO!, the server emulator, Partner, PPI, discovery and C++
+- [docs/cli.md](docs/cli.md): `s7-cli`
+- [docs/development.md](docs/development.md): building, testing and the conformance corpus
+- [CHANGELOG.md](CHANGELOG.md)
+
+The headers in [`include/s7/`](include/s7) document every function; `doxygen` builds the API reference
+into `build-docs/html`. [CORPUS_PIN](CORPUS_PIN) names
 the s7-lean commit whose conformance corpus CI checks, and [CORPUS_KINDS](CORPUS_KINDS) the kinds it
 checks; a scheduled workflow opens a pull request when the corpus changes. [SNAP7_PIN](SNAP7_PIN) names
 the python-snap7 commit whose emulator and request bytes CI checks against (`integration/`).

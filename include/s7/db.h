@@ -35,7 +35,7 @@ typedef struct s7_db_spec {
 } s7_db_spec;
 
 /** Parse UTF-8 text: lines split at `\n`, empty lines and `#` comments skipped, the rest must read
- * `INDEX NAME TYPE` (`(\d+(\.\d+)?)\s+(.*?)\s+(\S+)$` after strip()); other lines are skipped, and
+ * `INDEX NAME TYPE` (python-snap7's regular expression, after strip()); other lines are skipped, and
  * a later line with the same name replaces the earlier one in place, as a Python dict does.
  * S7_ERR_MALFORMED for text that is not UTF-8. */
 s7_status s7_parse_db_specification(const char *text, size_t length, s7_db_spec *spec);

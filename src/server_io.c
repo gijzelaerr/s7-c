@@ -75,9 +75,10 @@ s7_status s7_server_unregister_area(s7_server *s, uint8_t code, uint32_t index) 
     return st;
 }
 
+/* Copy size bytes out of (out != NULL) or into (in != NULL) a registered area. */
 static s7_status copy_area(s7_server *s, uint8_t code, uint32_t index, size_t offset, uint8_t *out, const uint8_t *in,
                            size_t size) {
-    if (!s || (size && !out && !in)) return S7_ERR_ARGUMENT;
+    if (!s) return S7_ERR_ARGUMENT;
     s7_mutex_lock(&s->lock);
     s7_server_area *a = s7_server_core_area(&s->core, code, index);
     s7_status st = S7_OK;
@@ -85,9 +86,9 @@ static s7_status copy_area(s7_server *s, uint8_t code, uint32_t index, size_t of
         st = S7_ERR_ARGUMENT;
     else if (offset > a->size || size > a->size - offset)
         st = S7_ERR_RANGE;
-    else if (size && out)
+    else if (size > 0 && out != NULL)
         memcpy(out, a->data + offset, size);
-    else if (size)
+    else if (size > 0 && in != NULL)
         memcpy(a->data + offset, in, size);
     s7_mutex_unlock(&s->lock);
     return st;

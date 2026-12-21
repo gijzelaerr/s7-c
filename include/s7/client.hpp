@@ -1,0 +1,330 @@
+/// @file
+/// C++17 wrapper over the C client (s7/client.h) and the LOGO! client: RAII ownership, std::vector buffers and
+/// exceptions (s7::Error) instead of status codes.
+#pragma once
+
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "s7/client.h"
+#include "s7/error.hpp"
+#include "s7/logo_client.h"
+#include "s7/tags.h"
+
+namespace s7 {
+
+/// Connection parameters; the defaults are python-snap7's.
+struct ConnectOptions {
+    std::string host;
+    std::uint16_t port = 102;
+    unsigned rack = 0;
+    unsigned slot = 2;  ///< 1 for S7-1200/1500
+    unsigned connection_type = S7_CONNECTION_PG;
+    std::uint16_t local_tsap = 0x0100;
+    std::uint16_t remote_tsap = 0;  ///< 0: derived from the connection type, rack and slot
+    std::uint16_t pdu_request = 480;
+    int timeout_ms = 5000;
+    const s7_routing_target* route = nullptr;
+};
+
+/// One item of Client::read_multi() and Client::write_multi(): `size` bytes (timers and counters: elements).
+struct MultiItem {
+    s7_area area = S7_AREA_DB;
+    std::uint16_t db_number = 0;
+    std::uint32_t start = 0;
+    std::uint32_t size = 0;
+    Bytes data;  ///< filled by read_multi(); the bytes to write for write_multi()
+};
+
+/// The values of one tag, owned (strings included).
+class TagValues {
+public:
+    TagValues() = default;
+    TagValues(s7_value* values, std::size_t count) : values_(values), count_(count) {}
+    TagValues(TagValues&& other) noexcept { swap(other); }
+    TagValues& operator=(TagValues&& other) noexcept {
+        swap(other);
+        return *this;
+    }
+    TagValues(const TagValues&) = delete;
+    TagValues& operator=(const TagValues&) = delete;
+    ~TagValues() { s7_values_free(values_, count_); }
+
+    std::size_t size() const noexcept { return count_; }
+    const s7_value& operator[](std::size_t i) const { return values_[i]; }
+    const s7_value* begin() const noexcept { return values_; }
+    const s7_value* end() const noexcept { return values_ + count_; }
+
+private:
+    void swap(TagValues& other) noexcept {
+        std::swap(values_, other.values_);
+        std::swap(count_, other.count_);
+    }
+    s7_value* values_ = nullptr;
+    std::size_t count_ = 0;
+};
+
+/// Parse a PLC4X or nodeS7 tag address (python-snap7's parse_tag with strict=False).
+inline s7_tag parse_tag(const std::string& text) {
+    s7_tag tag;
+    s7_tag_dialect dialect;
+    detail::check(s7_parse_tag(text.data(), text.size(), false, &tag, &dialect), "parse_tag");
+    return tag;
+}
+
+/// A classic S7 client (python-snap7's Client).
+class Client {
+public:
+    Client() : client_(s7_client_new()) {
+        if (!client_) throw Error(S7_ERR_NO_MEMORY, "Client");
+    }
+
+    void connect(const ConnectOptions& options) {
+        s7_connect_options o;
+        s7_connect_options_init(&o);
+        o.host = options.host.c_str();
+        o.port = options.port;
+        o.rack = options.rack;
+        o.slot = options.slot;
+        o.connection_type = options.connection_type;
+        o.local_tsap = options.local_tsap;
+        o.remote_tsap = options.remote_tsap;
+        o.pdu_request = options.pdu_request;
+        o.timeout_ms = options.timeout_ms;
+        o.route = options.route;
+        check(s7_client_connect(get(), &o), "connect");
+    }
+    void connect(const std::string& host, unsigned rack, unsigned slot, std::uint16_t port = 102) {
+        ConnectOptions options;
+        options.host = host;
+        options.rack = rack;
+        options.slot = slot;
+        options.port = port;
+        connect(options);
+    }
+    void disconnect() noexcept { s7_client_disconnect(get()); }
+    bool connected() const noexcept { return s7_client_connected(get()); }
+    std::uint16_t pdu_length() const noexcept { return s7_client_pdu_length(get()); }
+    std::uint16_t last_plc_error() const noexcept { return s7_client_last_plc_error(get()); }
+    void set_timeout(int timeout_ms) noexcept { s7_client_set_timeout(get(), timeout_ms); }
+
+    // --- memory ---
+
+    /// `count` elements of `word_length` (0: the area's default).
+    Bytes read_area(s7_area area, std::uint16_t db_number, std::uint32_t start, std::uint32_t count,
+                    s7_word_length word_length = static_cast<s7_word_length>(0)) {
+        s7_word_length wl = word_length ? word_length : s7_area_word_length(area);
+        Bytes out(static_cast<std::size_t>(count) * s7_word_length_size(wl));
+        check(s7_client_read_area(get(), area, db_number, start, wl, count, out.data(), out.size()), "read_area");
+        return out;
+    }
+    void write_area(s7_area area, std::uint16_t db_number, std::uint32_t start, const Bytes& data,
+                    s7_word_length word_length = static_cast<s7_word_length>(0)) {
+        check(s7_client_write_area(get(), area, db_number, start, word_length, data.data(), data.size()), "write_area");
+    }
+    Bytes db_read(std::uint16_t db_number, std::uint32_t start, std::size_t size) {
+        Bytes out(size);
+        check(s7_client_db_read(get(), db_number, start, out.data(), size), "db_read");
+        return out;
+    }
+    void db_write(std::uint16_t db_number, std::uint32_t start, const Bytes& data) {
+        check(s7_client_db_write(get(), db_number, start, data.data(), data.size()), "db_write");
+    }
+    Bytes eb_read(std::uint32_t start, std::size_t size) { return bytes_read(s7_client_eb_read, start, size, "eb_read"); }
+    Bytes ab_read(std::uint32_t start, std::size_t size) { return bytes_read(s7_client_ab_read, start, size, "ab_read"); }
+    Bytes mb_read(std::uint32_t start, std::size_t size) { return bytes_read(s7_client_mb_read, start, size, "mb_read"); }
+    void eb_write(std::uint32_t start, const Bytes& data) { check(s7_client_eb_write(get(), start, data.data(), data.size()), "eb_write"); }
+    void ab_write(std::uint32_t start, const Bytes& data) { check(s7_client_ab_write(get(), start, data.data(), data.size()), "ab_write"); }
+    void mb_write(std::uint32_t start, const Bytes& data) { check(s7_client_mb_write(get(), start, data.data(), data.size()), "mb_write"); }
+    /// Timers and counters: `count` 2-byte elements.
+    Bytes tm_read(std::uint32_t start, std::uint32_t count) {
+        Bytes out(static_cast<std::size_t>(count) * 2);
+        check(s7_client_tm_read(get(), start, count, out.data()), "tm_read");
+        return out;
+    }
+    Bytes ct_read(std::uint32_t start, std::uint32_t count) {
+        Bytes out(static_cast<std::size_t>(count) * 2);
+        check(s7_client_ct_read(get(), start, count, out.data()), "ct_read");
+        return out;
+    }
+    void tm_write(std::uint32_t start, const Bytes& data) {
+        check(s7_client_tm_write(get(), start, static_cast<std::uint32_t>(data.size() / 2), data.data()), "tm_write");
+    }
+    void ct_write(std::uint32_t start, const Bytes& data) {
+        check(s7_client_ct_write(get(), start, static_cast<std::uint32_t>(data.size() / 2), data.data()), "ct_write");
+    }
+    /// The whole DB (its size from the block info unless `size` is given).
+    Bytes db_get(std::uint16_t db_number, std::size_t size = 0) {
+        s7_bytes out{};
+        check(s7_client_db_get(get(), db_number, size, &out), "db_get");
+        return detail::take(out);
+    }
+    void db_fill(std::uint16_t db_number, std::uint8_t filler, std::size_t size = 0) {
+        check(s7_client_db_fill(get(), db_number, filler, size), "db_fill");
+    }
+    /// Read every item, filling its `data`.
+    void read_multi(std::vector<MultiItem>& items) {
+        std::vector<s7_multi_item> c(items.size());
+        for (std::size_t i = 0; i < items.size(); i++) {
+            MultiItem& it = items[i];
+            bool elements = it.area == S7_AREA_CT || it.area == S7_AREA_TM;
+            it.data.assign(static_cast<std::size_t>(it.size) * (elements ? 2 : 1), 0);
+            c[i] = s7_multi_item{it.area, it.db_number, it.start, it.size, it.data.data()};
+        }
+        check(s7_client_read_multi(get(), c.data(), c.size()), "read_multi");
+    }
+    void write_multi(const std::vector<MultiItem>& items) {
+        std::vector<s7_multi_item> c(items.size());
+        for (std::size_t i = 0; i < items.size(); i++) {
+            const MultiItem& it = items[i];
+            c[i] = s7_multi_item{it.area, it.db_number, it.start, it.size, const_cast<std::uint8_t*>(it.data.data())};
+        }
+        check(s7_client_write_multi(get(), c.data(), c.size()), "write_multi");
+    }
+
+    // --- tags ---
+
+    TagValues read_tag(const s7_tag& tag) {
+        s7_value* values = nullptr;
+        std::size_t count = 0;
+        check(s7_client_read_tag(get(), &tag, &values, &count), "read_tag");
+        return TagValues(values, count);
+    }
+    TagValues read_tag(const std::string& address) { return read_tag(parse_tag(address)); }
+    void write_tag(const s7_tag& tag, const std::vector<s7_value>& values) {
+        check(s7_client_write_tag(get(), &tag, values.data(), values.size()), "write_tag");
+    }
+    void write_tag(const std::string& address, const std::vector<s7_value>& values) {
+        write_tag(parse_tag(address), values);
+    }
+
+    // --- information ---
+
+    Bytes read_szl(std::uint16_t id, std::uint16_t index = 0) {
+        s7_bytes out{};
+        check(s7_client_read_szl(get(), id, index, &out), "read_szl");
+        return detail::take(out);
+    }
+    std::vector<std::uint16_t> read_szl_list() {
+        std::uint16_t* ids = nullptr;
+        std::size_t count = 0;
+        check(s7_client_read_szl_list(get(), &ids, &count), "read_szl_list");
+        std::vector<std::uint16_t> out(ids, ids + count);
+        std::free(ids);
+        return out;
+    }
+    s7_cpu_info get_cpu_info() { return read_record<s7_cpu_info>(s7_client_get_cpu_info, "get_cpu_info"); }
+    s7_cpu_status get_cpu_state() { return read_record<s7_cpu_status>(s7_client_get_cpu_state, "get_cpu_state"); }
+    s7_cp_info get_cp_info() { return read_record<s7_cp_info>(s7_client_get_cp_info, "get_cp_info"); }
+    s7_order_code get_order_code() { return read_record<s7_order_code>(s7_client_get_order_code, "get_order_code"); }
+    s7_protection get_protection() { return read_record<s7_protection>(s7_client_get_protection, "get_protection"); }
+    std::vector<s7_diag_entry> read_diagnostic_buffer() {
+        s7_diag_entry* entries = nullptr;
+        std::size_t count = 0;
+        check(s7_client_read_diagnostic_buffer(get(), &entries, &count), "read_diagnostic_buffer");
+        std::vector<s7_diag_entry> out(entries, entries + count);
+        std::free(entries);
+        return out;
+    }
+    s7_datetime get_plc_datetime() { return read_record<s7_datetime>(s7_client_get_plc_datetime, "get_plc_datetime"); }
+    void set_plc_datetime(const s7_datetime& value) { check(s7_client_set_plc_datetime(get(), &value), "set_plc_datetime"); }
+    void set_plc_system_datetime() { check(s7_client_set_plc_system_datetime(get()), "set_plc_system_datetime"); }
+
+    // --- blocks ---
+
+    s7_block_counts list_blocks() { return read_record<s7_block_counts>(s7_client_list_blocks, "list_blocks"); }
+    std::vector<s7_block_entry> list_blocks_of_type(s7_block_type type) {
+        s7_block_entry* entries = nullptr;
+        std::size_t count = 0;
+        check(s7_client_list_blocks_of_type(get(), type, &entries, &count), "list_blocks_of_type");
+        std::vector<s7_block_entry> out(entries, entries + count);
+        std::free(entries);
+        return out;
+    }
+    s7_block_info get_block_info(s7_block_type type, std::uint16_t number) {
+        s7_block_info info{};
+        check(s7_client_get_block_info(get(), type, number, &info), "get_block_info");
+        return info;
+    }
+    Bytes full_upload(s7_block_type type, std::uint16_t number) {
+        s7_bytes out{};
+        check(s7_client_full_upload(get(), type, number, &out), "full_upload");
+        return detail::take(out);
+    }
+    Bytes upload(s7_block_type type, std::uint16_t number) {
+        s7_bytes out{};
+        check(s7_client_upload(get(), type, number, &out), "upload");
+        return detail::take(out);
+    }
+    void download(s7_block_type type, std::uint16_t number, const Bytes& block) {
+        check(s7_client_download(get(), type, number, block.data(), block.size()), "download");
+    }
+    void delete_block(s7_block_type type, std::uint16_t number) { check(s7_client_delete(get(), type, number), "delete"); }
+
+    // --- control ---
+
+    void plc_stop() { check(s7_client_plc_stop(get()), "plc_stop"); }
+    void plc_hot_start() { check(s7_client_plc_hot_start(get()), "plc_hot_start"); }
+    void plc_cold_start() { check(s7_client_plc_cold_start(get()), "plc_cold_start"); }
+    void compress() { check(s7_client_compress(get()), "compress"); }
+    void copy_ram_to_rom() { check(s7_client_copy_ram_to_rom(get()), "copy_ram_to_rom"); }
+    void set_session_password(const std::string& password) {
+        check(s7_client_set_session_password(get(), password.c_str()), "set_session_password");
+    }
+    void clear_session_password() { check(s7_client_clear_session_password(get()), "clear_session_password"); }
+    /// Send a raw S7 PDU and return the PDU that answers it.
+    Bytes exchange(const Bytes& pdu) {
+        s7_bytes out{};
+        check(s7_client_exchange(get(), pdu.data(), pdu.size(), &out), "exchange");
+        return detail::take(out);
+    }
+
+    // --- LOGO! ---
+
+    /// Connect to a LOGO! with explicit TSAPs (e.g. 0x1000 and 0x2000).
+    void logo_connect(const std::string& host, std::uint16_t local_tsap, std::uint16_t logo_tsap,
+                      std::uint16_t port = 102, int timeout_ms = 5000) {
+        check(s7_logo_connect(get(), host.c_str(), local_tsap, logo_tsap, port, timeout_ms), "logo_connect");
+    }
+    /// Read a LOGO! VM address ("V10.3", "VW20").
+    std::int32_t logo_read(const std::string& address) {
+        std::int32_t value = 0;
+        check(s7_logo_read(get(), address.c_str(), &value), "logo_read");
+        return value;
+    }
+    void logo_write(const std::string& address, std::int64_t value) {
+        check(s7_logo_write(get(), address.c_str(), value), "logo_write");
+    }
+
+    /// The C handle, for calls the wrapper does not cover.
+    s7_client* get() const noexcept { return client_.get(); }
+
+private:
+    struct Deleter {
+        void operator()(s7_client* c) const noexcept { s7_client_free(c); }
+    };
+
+    void check(s7_status status, const char* what) const {
+        detail::check(status, what, status == S7_ERR_PLC ? last_plc_error() : 0);
+    }
+    Bytes bytes_read(s7_status (*read)(s7_client*, std::uint32_t, std::uint8_t*, std::size_t), std::uint32_t start,
+                     std::size_t size, const char* what) {
+        Bytes out(size);
+        check(read(get(), start, out.data(), size), what);
+        return out;
+    }
+    template <typename T>
+    T read_record(s7_status (*read)(s7_client*, T*), const char* what) {
+        T value{};
+        check(read(get(), &value), what);
+        return value;
+    }
+
+    std::unique_ptr<s7_client, Deleter> client_;
+};
+
+}  // namespace s7

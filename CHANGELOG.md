@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-21)
+
 First release: everything python-snap7 ships, in C11 with a header-only C++17 wrapper.
 
 - Typed DB access (`s7/typed.h`, and `s7::Client`): python-snap7's `db_read_*`/`db_write_*`, the STRING and

@@ -6,6 +6,7 @@
 
 #include "s7/client.h"
 #include "s7/logo_client.h"
+#include "s7/typed.h"
 
 static int failures;
 
@@ -222,6 +223,95 @@ static void test_blocks(s7_client *c) {
     OK(s7_client_delete(c, S7_BLOCK_DB, 3));
 }
 
+static void test_typed(s7_client *c) {
+    /* DB3 offsets 20-91 are free in the other tests. */
+    uint8_t zero[72] = {0};
+    OK(s7_client_db_write(c, 3, 20, zero, sizeof zero));
+    OK(s7_client_db_write_bool(c, 3, 20, 5, true));
+    OK(s7_client_db_write_bool(c, 3, 20, 1, true));
+    OK(s7_client_db_write_bool(c, 3, 20, 5, false));
+    uint8_t b = 0;
+    bool flag = false;
+    OK(s7_client_db_read_byte(c, 3, 20, &b));
+    CHECK(b == 0x02);
+    OK(s7_client_db_read_bool(c, 3, 20, 1, &flag));
+    CHECK(flag);
+    CHECK(s7_client_db_read_bool(c, 3, 20, 8, &flag) == S7_ERR_ARGUMENT);
+    OK(s7_client_db_write_byte(c, 3, 21, 0xA5));
+    OK(s7_client_db_write_int(c, 3, 22, -2));
+    OK(s7_client_db_write_uint(c, 3, 24, 65000));
+    OK(s7_client_db_write_dint(c, 3, 26, -100000));
+    OK(s7_client_db_write_udint(c, 3, 30, 4000000000u));
+    OK(s7_client_db_write_real(c, 3, 34, 3.5f));
+    OK(s7_client_db_write_lreal(c, 3, 38, -2.25));
+    const uint8_t want[25] = {0xA5, 0xFF, 0xFE, 0xFD, 0xE8, 0xFF, 0xFE, 0x79, 0x60, 0xEE, 0x6B, 0x28, 0x00,
+                              0x40, 0x60, 0,    0,    0xC0, 0x02, 0,    0,    0,    0,    0,    0};
+    uint8_t raw[25];
+    OK(s7_client_db_read(c, 3, 21, raw, sizeof raw));
+    CHECK(memcmp(raw, want, sizeof want) == 0);
+    int16_t i16 = 0;
+    uint16_t u16 = 0;
+    int32_t i32 = 0;
+    uint32_t u32 = 0;
+    float f32 = 0;
+    double f64 = 0;
+    OK(s7_client_db_read_int(c, 3, 22, &i16));
+    CHECK(i16 == -2);
+    OK(s7_client_db_read_word(c, 3, 24, &u16));
+    CHECK(u16 == 65000);
+    OK(s7_client_db_read_dint(c, 3, 26, &i32));
+    CHECK(i32 == -100000);
+    OK(s7_client_db_read_dword(c, 3, 30, &u32));
+    CHECK(u32 == 4000000000u);
+    OK(s7_client_db_read_real(c, 3, 34, &f32));
+    CHECK(f32 == 3.5f);
+    OK(s7_client_db_read_lreal(c, 3, 38, &f64));
+    CHECK(f64 == -2.25);
+    uint8_t text[254];
+    size_t length = 0;
+    OK(s7_client_db_write_string(c, 3, 46, (const uint8_t *)"hello", 5, 20));
+    OK(s7_client_db_read_string(c, 3, 46, text, sizeof text, &length));
+    CHECK(length == 5 && memcmp(text, "hello", 5) == 0);
+    uint8_t stored[22];
+    OK(s7_client_db_read(c, 3, 46, stored, sizeof stored));
+    CHECK(stored[0] == 20 && stored[1] == 5 && stored[7] == ' ' && stored[21] == ' ');
+    const uint16_t omega[] = {0x03A9, 'm', 'e', 'g', 'a'};
+    uint16_t units[16];
+    OK(s7_client_db_write_wstring(c, 3, 68, omega, 5, 10));
+    OK(s7_client_db_read_wstring(c, 3, 68, units, 16, &length));
+    CHECK(length == 5 && memcmp(units, omega, sizeof omega) == 0);
+    /* DB1 holds bytes(range(256)) * 4. */
+    OK(s7_client_db_read_int(c, 1, 0xFE, &i16));
+    CHECK(i16 == -257);
+    OK(s7_client_db_read_udint(c, 1, 4, &u32));
+    CHECK(u32 == 0x04050607u);
+}
+
+static void test_force(s7_client *c) {
+    uint8_t b = 0;
+    OK(s7_client_ab_write(c, 20, &b, 1));
+    OK(s7_client_eb_write(c, 20, &b, 1));
+    OK(s7_client_force_bit(c, S7_AREA_PA, 20, 3, true));
+    OK(s7_client_force_bit(c, S7_AREA_PA, 20, 0, true));
+    OK(s7_client_ab_read(c, 20, &b, 1));
+    CHECK(b == 0x09);
+    OK(s7_client_cancel_force(c, S7_AREA_PA, 20, 3));
+    OK(s7_client_ab_read(c, 20, &b, 1));
+    CHECK(b == 0x01);
+    OK(s7_client_force_bit(c, S7_AREA_PE, 20, 7, true));
+    OK(s7_client_eb_read(c, 20, &b, 1));
+    CHECK(b == 0x80);
+    CHECK(s7_client_force_bit(c, S7_AREA_DB, 0, 0, true) == S7_ERR_ARGUMENT);
+    CHECK(s7_client_force_bit(c, S7_AREA_PA, 0, 8, true) == S7_ERR_ARGUMENT);
+    /* The emulator does not serve SZL 0x0025: the table is empty and the connection stays usable. */
+    s7_force_entry *entries = NULL;
+    size_t count = 1;
+    OK(s7_client_read_force_table(c, &entries, &count));
+    CHECK(entries == NULL && count == 0);
+    OK(s7_client_ab_read(c, 20, &b, 1));
+    CHECK(b == 0x01);
+}
+
 int main(void) {
     const char *target = getenv("S7_EMULATOR");
     if (!target || !*target) {
@@ -245,6 +335,8 @@ int main(void) {
     test_tags(c);
     test_system(c);
     test_blocks(c);
+    test_typed(c);
+    test_force(c);
     s7_client_disconnect(c);
     CHECK(!s7_client_connected(c));
     /* LOGO! addresses read DB 1 (bytes(range(256)) * 4) over a connection with explicit TSAPs. */

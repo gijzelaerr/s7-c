@@ -14,6 +14,7 @@
 #include "s7/error.hpp"
 #include "s7/logo_client.h"
 #include "s7/tags.h"
+#include "s7/typed.h"
 
 namespace s7 {
 
@@ -300,6 +301,109 @@ public:
         check(s7_logo_write(get(), address.c_str(), value), "logo_write");
     }
 
+    // Typed DB access and forcing: python-snap7's db_read_* and db_write_*, force_bit, cancel_force, read_force_table.
+
+    bool db_read_bool(std::uint16_t db, std::uint32_t byte_offset, unsigned bit) {
+        bool v = false;
+        check(s7_client_db_read_bool(get(), db, byte_offset, bit, &v), "db_read_bool");
+        return v;
+    }
+    void db_write_bool(std::uint16_t db, std::uint32_t byte_offset, unsigned bit, bool value) {
+        check(s7_client_db_write_bool(get(), db, byte_offset, bit, value), "db_write_bool");
+    }
+    std::uint8_t db_read_byte(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_byte, db, offset, "db_read_byte");
+    }
+    void db_write_byte(std::uint16_t db, std::uint32_t offset, std::uint8_t v) {
+        check(s7_client_db_write_byte(get(), db, offset, v), "db_write_byte");
+    }
+    std::int16_t db_read_int(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_int, db, offset, "db_read_int");
+    }
+    void db_write_int(std::uint16_t db, std::uint32_t offset, std::int16_t v) {
+        check(s7_client_db_write_int(get(), db, offset, v), "db_write_int");
+    }
+    std::uint16_t db_read_uint(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_uint, db, offset, "db_read_uint");
+    }
+    void db_write_uint(std::uint16_t db, std::uint32_t offset, std::uint16_t v) {
+        check(s7_client_db_write_uint(get(), db, offset, v), "db_write_uint");
+    }
+    std::uint16_t db_read_word(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_word, db, offset, "db_read_word");
+    }
+    void db_write_word(std::uint16_t db, std::uint32_t offset, std::uint16_t v) {
+        check(s7_client_db_write_word(get(), db, offset, v), "db_write_word");
+    }
+    std::int32_t db_read_dint(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_dint, db, offset, "db_read_dint");
+    }
+    void db_write_dint(std::uint16_t db, std::uint32_t offset, std::int32_t v) {
+        check(s7_client_db_write_dint(get(), db, offset, v), "db_write_dint");
+    }
+    std::uint32_t db_read_udint(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_udint, db, offset, "db_read_udint");
+    }
+    void db_write_udint(std::uint16_t db, std::uint32_t offset, std::uint32_t v) {
+        check(s7_client_db_write_udint(get(), db, offset, v), "db_write_udint");
+    }
+    std::uint32_t db_read_dword(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_dword, db, offset, "db_read_dword");
+    }
+    void db_write_dword(std::uint16_t db, std::uint32_t offset, std::uint32_t v) {
+        check(s7_client_db_write_dword(get(), db, offset, v), "db_write_dword");
+    }
+    float db_read_real(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_real, db, offset, "db_read_real");
+    }
+    void db_write_real(std::uint16_t db, std::uint32_t offset, float v) {
+        check(s7_client_db_write_real(get(), db, offset, v), "db_write_real");
+    }
+    double db_read_lreal(std::uint16_t db, std::uint32_t offset) {
+        return typed_read(s7_client_db_read_lreal, db, offset, "db_read_lreal");
+    }
+    void db_write_lreal(std::uint16_t db, std::uint32_t offset, double v) {
+        check(s7_client_db_write_lreal(get(), db, offset, v), "db_write_lreal");
+    }
+    /// A STRING's characters as Latin-1 bytes.
+    std::string db_read_string(std::uint16_t db, std::uint32_t offset) {
+        std::uint8_t chars[254];
+        std::size_t n = 0;
+        check(s7_client_db_read_string(get(), db, offset, chars, sizeof chars, &n), "db_read_string");
+        return std::string(reinterpret_cast<const char*>(chars), n);
+    }
+    /// Write a STRING[max_length] holding Latin-1 bytes, padded with spaces.
+    void db_write_string(std::uint16_t db, std::uint32_t offset, const std::string& latin1, std::size_t max_length = 254) {
+        check(s7_client_db_write_string(get(), db, offset, reinterpret_cast<const std::uint8_t*>(latin1.data()),
+                                        latin1.size(), max_length),
+              "db_write_string");
+    }
+    std::u16string db_read_wstring(std::uint16_t db, std::uint32_t offset) {
+        std::vector<std::uint16_t> units(16382);
+        std::size_t n = 0;
+        check(s7_client_db_read_wstring(get(), db, offset, units.data(), units.size(), &n), "db_read_wstring");
+        return std::u16string(units.begin(), units.begin() + static_cast<std::ptrdiff_t>(n));
+    }
+    void db_write_wstring(std::uint16_t db, std::uint32_t offset, const std::u16string& value,
+                          std::size_t max_length = 254) {
+        std::vector<std::uint16_t> units(value.begin(), value.end());
+        check(s7_client_db_write_wstring(get(), db, offset, units.data(), units.size(), max_length), "db_write_wstring");
+    }
+    void force_bit(s7_area area, std::uint32_t byte_offset, unsigned bit, bool value) {
+        check(s7_client_force_bit(get(), area, byte_offset, bit, value), "force_bit");
+    }
+    void cancel_force(s7_area area, std::uint32_t byte_offset, unsigned bit) {
+        check(s7_client_cancel_force(get(), area, byte_offset, bit), "cancel_force");
+    }
+    std::vector<s7_force_entry> read_force_table() {
+        s7_force_entry* entries = nullptr;
+        std::size_t count = 0;
+        check(s7_client_read_force_table(get(), &entries, &count), "read_force_table");
+        std::vector<s7_force_entry> out(entries, entries + count);
+        std::free(entries);
+        return out;
+    }
+
     /// The C handle, for calls the wrapper does not cover.
     s7_client* get() const noexcept { return client_.get(); }
 
@@ -316,6 +420,13 @@ private:
         Bytes out(size);
         check(read(get(), start, out.data(), size), what);
         return out;
+    }
+    template <typename T>
+    T typed_read(s7_status (*read)(s7_client*, std::uint16_t, std::uint32_t, T*), std::uint16_t db,
+                 std::uint32_t offset, const char* what) {
+        T value{};
+        check(read(get(), db, offset, &value), what);
+        return value;
     }
     template <typename T>
     T read_record(s7_status (*read)(s7_client*, T*), const char* what) {

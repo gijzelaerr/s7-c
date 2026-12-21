@@ -35,6 +35,12 @@ Reads and writes longer than one PDU are split the way python-snap7 splits them.
 request the call returns `S7_ERR_PLC` and `s7_client_last_plc_error()` holds its code; an I/O or framing
 failure closes the connection.
 
+Typed DB access (`s7/typed.h`) follows python-snap7's `db_read_*`/`db_write_*`: `s7_client_db_read_int()`,
+`db_write_real()`, `db_read_string()` (Latin-1 bytes), `db_read_wstring()` (UTF-16 units) and the rest, with
+`s7_encode_string()`/`s7_decode_string()` and the WSTRING pair. `s7_client_force_bit()` and
+`s7_client_cancel_force()` set and clear one input or output bit by a read-modify-write of the process image
+(not the CPU's force function), and `s7_client_read_force_table()` reads SZL 0x0025.
+
 `s7_client_read_multi()` reads many ranges in few requests through python-snap7's read optimizer;
 `s7_client_read_tag()`/`s7_client_write_tag()` take PLC4X or nodeS7 addresses parsed with `s7_parse_tag()`
 (`"DB1.DBW20:INT"`, `"%MX4.1:BOOL"`, `"DB2,REAL8"`).

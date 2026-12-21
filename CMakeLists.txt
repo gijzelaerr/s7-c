@@ -26,7 +26,7 @@ add_library(s7
   src/db.c
   src/iso.c
   src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c
-  src/net.c src/iso_io.c src/client.c src/thread.c src/server_io.c src/partner_io.c src/logo_client.c src/ppi_client.c src/discovery_io.c)
+  src/net.c src/iso_io.c src/client.c src/typed.c src/thread.c src/server_io.c src/partner_io.c src/logo_client.c src/ppi_client.c src/discovery_io.c)
 add_library(s7::s7 ALIAS s7)
 target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                      $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>

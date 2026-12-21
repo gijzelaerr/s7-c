@@ -9,6 +9,7 @@
 #include "s7/ppi.h"
 #include "s7/protocol.h"
 #include "s7/server.h"
+#include "s7/typed.h"
 
 static int failures;
 
@@ -180,7 +181,56 @@ static void test_discovery(void) {
     s7_bytes_free(&frame);
 }
 
+static void test_strings(void) {
+    const uint8_t gruss[] = {'G', 'r', 0xFC, 0xDF};
+    uint8_t out[300];
+    CHECK(s7_encode_string(gruss, 4, 6, out, sizeof out) == S7_OK);
+    const uint8_t want[] = {6, 4, 'G', 'r', 0xFC, 0xDF, ' ', ' '};
+    CHECK(memcmp(out, want, sizeof want) == 0);
+    const uint8_t *chars;
+    size_t length;
+    CHECK(s7_decode_string(out, 8, &chars, &length) == S7_OK && length == 4 && memcmp(chars, gruss, 4) == 0);
+    CHECK(s7_encode_string(gruss, 4, 3, out, sizeof out) == S7_ERR_ARGUMENT);
+    CHECK(s7_encode_string(NULL, 0, 255, out, sizeof out) == S7_ERR_ARGUMENT);
+    CHECK(s7_encode_string(gruss, 4, 6, out, 7) == S7_ERR_RANGE);
+    CHECK(s7_decode_string((const uint8_t[]){4}, 1, &chars, &length) == S7_ERR_TRUNCATED);
+    CHECK(s7_decode_string((const uint8_t[]){4, 5, 'a'}, 3, &chars, &length) == S7_ERR_MALFORMED);
+    CHECK(s7_decode_string((const uint8_t[]){255, 1, 'a'}, 3, &chars, &length) == S7_ERR_MALFORMED);
+    CHECK(s7_decode_string((const uint8_t[]){4, 3, 'a'}, 3, &chars, &length) == S7_ERR_TRUNCATED);
+
+    const uint16_t omega[] = {'a', 0x03A9};
+    CHECK(s7_encode_wstring(omega, 2, 3, out, sizeof out) == S7_OK);
+    const uint8_t wwant[] = {0, 3, 0, 2, 0, 'a', 0x03, 0xA9, 0, 0};
+    CHECK(memcmp(out, wwant, sizeof wwant) == 0);
+    uint16_t units[4];
+    CHECK(s7_decode_wstring(out, 10, units, 4, &length) == S7_OK && length == 2 && units[1] == 0x03A9);
+    CHECK(s7_decode_wstring(out, 10, units, 1, &length) == S7_ERR_RANGE);
+    CHECK(s7_encode_wstring((const uint16_t[]){0xD83D, 0xDE00}, 2, 4, out, sizeof out) == S7_ERR_ARGUMENT);
+    CHECK(s7_encode_wstring(omega, 2, 1, out, sizeof out) == S7_ERR_ARGUMENT);
+    CHECK(s7_encode_wstring(NULL, 0, 16383, out, sizeof out) == S7_ERR_ARGUMENT);
+    CHECK(s7_encode_wstring(omega, 2, 3, out, 9) == S7_ERR_RANGE);
+    CHECK(s7_decode_wstring((const uint8_t[]){0, 1, 0}, 3, units, 4, &length) == S7_ERR_TRUNCATED);
+    CHECK(s7_decode_wstring((const uint8_t[]){0, 1, 0, 2, 0, 'a', 0, 'b'}, 8, units, 4, &length) == S7_ERR_MALFORMED);
+    CHECK(s7_decode_wstring((const uint8_t[]){0x40, 0, 0, 0}, 4, units, 4, &length) == S7_ERR_MALFORMED);
+    CHECK(s7_decode_wstring((const uint8_t[]){0, 2, 0, 2, 0, 'a'}, 6, units, 4, &length) == S7_ERR_TRUNCATED);
+}
+
+static void test_force_table(void) {
+    const uint8_t raw[] = {0, 8, 0, 2, 0, 0x82, 0, 20, 3, 1, 0, 0, 0, 0x81, 1, 0, 7, 0, 0, 0, 0xFF};
+    s7_force_entry *e;
+    size_t n;
+    CHECK(s7_parse_force_table(raw, sizeof raw, &e, &n) == S7_OK && n == 2);
+    if (n == 2) {
+        CHECK(e[0].area == 0x82 && e[0].byte_offset == 20 && e[0].bit == 3 && e[0].value);
+        CHECK(e[1].area == 0x81 && e[1].byte_offset == 256 && e[1].bit == 7 && !e[1].value);
+    }
+    free(e);
+    CHECK(s7_parse_force_table(raw, 2, &e, &n) == S7_OK && n == 0 && e == NULL);
+}
+
 int main(void) {
+    test_strings();
+    test_force_table();
     test_server_read_write();
     test_server_session_stream();
     test_partner();

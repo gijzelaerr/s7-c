@@ -123,7 +123,7 @@ s7_status s7_client_get_cpu_state(s7_client *client, s7_cpu_status *state);
 s7_status s7_client_get_cp_info(s7_client *client, s7_cp_info *info);
 s7_status s7_client_get_order_code(s7_client *client, s7_order_code *code);
 s7_status s7_client_get_protection(s7_client *client, s7_protection *protection);
-/** The diagnostic buffer, newest first; release *entries with free(). */
+/** The diagnostic buffer records in the order the CPU sends them; release *entries with free(). */
 s7_status s7_client_read_diagnostic_buffer(s7_client *client, s7_diag_entry **entries, size_t *count);
 s7_status s7_client_get_plc_datetime(s7_client *client, s7_datetime *value);
 s7_status s7_client_set_plc_datetime(s7_client *client, const s7_datetime *value);
@@ -141,7 +141,8 @@ s7_status s7_client_get_block_info(s7_client *client, s7_block_type type, uint16
 s7_status s7_client_full_upload(s7_client *client, s7_block_type type, uint16_t number, s7_bytes *block);
 /** The block's MC7 code only. */
 s7_status s7_client_upload(s7_client *client, s7_block_type type, uint16_t number, s7_bytes *code);
-/** Download a block as s7_client_full_upload() returns it, then insert it. */
+/** Download a block as s7_client_full_upload() returns it (python-snap7's download: the PLC asks for the
+ * fragments; the block is not inserted afterwards). */
 s7_status s7_client_download(s7_client *client, s7_block_type type, uint16_t number, const uint8_t *block,
                              size_t size);
 s7_status s7_client_delete(s7_client *client, s7_block_type type, uint16_t number);

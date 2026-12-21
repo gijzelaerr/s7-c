@@ -26,7 +26,7 @@ add_library(s7
   src/db.c
   src/iso.c
   src/optimizer.c src/logo.c src/partner.c src/ppi.c src/discovery.c src/server.c
-  src/net.c src/iso_io.c src/client.c src/thread.c src/server_io.c src/partner_io.c src/logo_client.c)
+  src/net.c src/iso_io.c src/client.c src/thread.c src/server_io.c src/partner_io.c src/logo_client.c src/ppi_client.c src/discovery_io.c)
 add_library(s7::s7 ALIAS s7)
 target_include_directories(s7 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                      $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
@@ -85,3 +85,13 @@ add_executable(s7-test-partner tests/test_partner.c)
 target_link_libraries(s7-test-partner PRIVATE s7)
 target_compile_options(s7-test-partner PRIVATE ${S7_C_WARNINGS})
 add_test(NAME partner COMMAND s7-test-partner)
+
+add_executable(s7-test-ppi tests/test_ppi.c)
+target_link_libraries(s7-test-ppi PRIVATE s7)
+target_compile_options(s7-test-ppi PRIVATE ${S7_C_WARNINGS})
+add_test(NAME ppi COMMAND s7-test-ppi)
+
+add_executable(s7-test-discovery tests/test_discovery.c)
+target_link_libraries(s7-test-discovery PRIVATE s7)
+target_compile_options(s7-test-discovery PRIVATE ${S7_C_WARNINGS})
+add_test(NAME discovery COMMAND s7-test-discovery)

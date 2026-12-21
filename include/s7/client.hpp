@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -111,6 +112,8 @@ public:
     bool connected() const noexcept { return s7_client_connected(get()); }
     std::uint16_t pdu_length() const noexcept { return s7_client_pdu_length(get()); }
     std::uint16_t last_plc_error() const noexcept { return s7_client_last_plc_error(get()); }
+    /// Milliseconds the last area read or write, or the last asynchronous job, took (Cli_GetExecTime).
+    int exec_time() const noexcept { return s7_client_exec_time(get()); }
     void set_timeout(int timeout_ms) noexcept { s7_client_set_timeout(get(), timeout_ms); }
 
     // --- memory ---
@@ -404,6 +407,50 @@ public:
         return out;
     }
 
+    /// @name Asynchronous jobs (Snap7's Cli_As* functions; see s7/client.h for the rest)
+    /// The job runs on a background thread; `out` and `data` must stay alive and unchanged until it completes.
+    /// @{
+    void as_read_area(s7_area area, std::uint16_t db_number, std::uint32_t start, s7_word_length word_length,
+                      std::uint32_t count, Bytes& out) {
+        s7_word_length element = word_length ? word_length : s7_area_word_length(area);
+        out.resize(static_cast<std::size_t>(count) * s7_word_length_size(element));
+        check(s7_client_as_read_area(get(), area, db_number, start, word_length, count, out.data(), out.size()),
+              "as_read_area");
+    }
+    void as_write_area(s7_area area, std::uint16_t db_number, std::uint32_t start, s7_word_length word_length,
+                       const Bytes& data) {
+        check(s7_client_as_write_area(get(), area, db_number, start, word_length, data.data(), data.size()),
+              "as_write_area");
+    }
+    void as_db_read(std::uint16_t db_number, std::uint32_t start, std::size_t size, Bytes& out) {
+        out.resize(size);
+        check(s7_client_as_db_read(get(), db_number, start, out.data(), size), "as_db_read");
+    }
+    void as_db_write(std::uint16_t db_number, std::uint32_t start, const Bytes& data) {
+        check(s7_client_as_db_write(get(), db_number, start, data.data(), data.size()), "as_db_write");
+    }
+    /// False while the job runs; true once it completed (throws its error if it failed).
+    bool check_as_completion() {
+        s7_status status = s7_client_check_as_completion(get());
+        if (status == S7_ERR_BUSY) return false;
+        check(status, "check_as_completion");
+        return true;
+    }
+    /// Wait for the job (timeout_ms < 0: without limit); throws its error, or S7_ERR_TIMEOUT.
+    void wait_as_completion(int timeout_ms) { check(s7_client_wait_as_completion(get(), timeout_ms), "wait_as_completion"); }
+    /// Called on the job's thread when a job completes; an empty function clears it.
+    void set_as_callback(std::function<void(s7_client_op, s7_status)> callback) {
+        if (!callback) {
+            s7_client_set_as_callback(get(), nullptr, nullptr);
+            on_done_.reset();
+            return;
+        }
+        auto holder = std::make_unique<std::function<void(s7_client_op, s7_status)>>(std::move(callback));
+        s7_client_set_as_callback(get(), &Client::completed, holder.get());
+        on_done_ = std::move(holder);
+    }
+    /// @}
+
     /// The C handle, for calls the wrapper does not cover.
     s7_client* get() const noexcept { return client_.get(); }
 
@@ -414,6 +461,9 @@ private:
 
     void check(s7_status status, const char* what) const {
         detail::check(status, what, status == S7_ERR_PLC ? last_plc_error() : 0);
+    }
+    static void completed(void* context, s7_client_op op, s7_status status) {
+        (*static_cast<std::function<void(s7_client_op, s7_status)>*>(context))(op, status);
     }
     Bytes bytes_read(s7_status (*read)(s7_client*, std::uint32_t, std::uint8_t*, std::size_t), std::uint32_t start,
                      std::size_t size, const char* what) {
@@ -435,7 +485,16 @@ private:
         return value;
     }
 
+    // destroyed after client_, whose destructor waits for a running job that may still call it
+    std::unique_ptr<std::function<void(s7_client_op, s7_status)>> on_done_;
     std::unique_ptr<s7_client, Deleter> client_;
 };
+
+/// Block information from a whole block as Client::full_upload() returns it, without a PLC (Cli_GetPgBlockInfo).
+inline s7_block_info pg_block_info(const Bytes& block) {
+    s7_block_info info{};
+    detail::check(s7_decode_pg_block_info(block.data(), block.size(), &info), "pg_block_info");
+    return info;
+}
 
 }  // namespace s7

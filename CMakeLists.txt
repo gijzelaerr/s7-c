@@ -85,6 +85,11 @@ target_link_libraries(s7-test-server PRIVATE s7)
 target_compile_options(s7-test-server PRIVATE ${S7_C_WARNINGS})
 add_test(NAME server COMMAND s7-test-server)
 
+add_executable(s7-test-snap7-features tests/test_snap7_features.c)
+target_link_libraries(s7-test-snap7-features PRIVATE s7)
+target_compile_options(s7-test-snap7-features PRIVATE ${S7_C_WARNINGS})
+add_test(NAME snap7-features COMMAND s7-test-snap7-features)
+
 add_executable(s7-test-partner tests/test_partner.c)
 target_link_libraries(s7-test-partner PRIVATE s7)
 target_compile_options(s7-test-partner PRIVATE ${S7_C_WARNINGS})

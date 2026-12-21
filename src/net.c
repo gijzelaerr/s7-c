@@ -222,3 +222,19 @@ s7_status s7_net_wait_readable(s7_socket s, int timeout_ms) {
     if (w == 0) return S7_ERR_TIMEOUT;
     return w > 0 ? S7_OK : S7_ERR_IO;
 }
+
+uint32_t s7_net_peer_ipv4(s7_socket s) {
+    struct sockaddr_storage peer;
+    socklen_type size = (socklen_type)sizeof peer;
+    memset(&peer, 0, sizeof peer);
+    if (getpeername(s, (struct sockaddr *)&peer, &size) != 0) return 0;
+    const uint8_t *b = NULL;
+    if (peer.ss_family == AF_INET)
+        b = (const uint8_t *)&((const struct sockaddr_in *)&peer)->sin_addr;
+    else if (peer.ss_family == AF_INET6) {
+        const uint8_t *v6 = (const uint8_t *)&((const struct sockaddr_in6 *)&peer)->sin6_addr;
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+        if (memcmp(v6, mapped, 12) == 0) b = v6 + 12;
+    }
+    return b ? (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3] : 0;
+}

@@ -722,6 +722,36 @@ s7_status s7_decode_block_info(const uint8_t *payload, size_t size, s7_block_inf
     return S7_OK;
 }
 
+/* Snap7's TS7CompactBlockInfo (36 bytes) and TS7BlockFooter (56 bytes), s7_types.h. */
+#define COMPACT_HEADER 36u
+#define BLOCK_FOOTER 56u
+
+s7_status s7_decode_pg_block_info(const uint8_t *block, size_t size, s7_block_info *info) {
+    if (!block || !info) return S7_ERR_ARGUMENT;
+    if (size < COMPACT_HEADER) return S7_ERR_TRUNCATED;
+    /* Snap7's CheckBlock: the load size is the block's size, and the footer follows the code */
+    if (s7_get_u32(block + 8) != size) return S7_ERR_MALFORMED;
+    uint16_t mc7 = s7_get_u16(block + 34);
+    if ((size_t)mc7 + COMPACT_HEADER >= size || size - COMPACT_HEADER - mc7 < BLOCK_FOOTER) return S7_ERR_MALFORMED;
+    memset(info, 0, sizeof *info);
+    info->flags = block[3];
+    info->language = block[4];
+    info->block_type = block[5];
+    info->sub_block_type = block[5];
+    info->number = s7_get_u16(block + 6);
+    info->load_size = (uint32_t)size;
+    memcpy(info->code_date, block + 16, 6);
+    memcpy(info->interface_date, block + 22, 6);
+    info->sbb_size = s7_get_u16(block + 28);
+    info->local_data_size = s7_get_u16(block + 32);
+    info->mc7_size = mc7;
+    const uint8_t *footer = block + size - BLOCK_FOOTER;
+    fixed_ascii(footer + 20, 8, info->author);
+    fixed_ascii(footer + 28, 8, info->family);
+    fixed_ascii(footer + 36, 8, info->header);
+    return S7_OK;
+}
+
 /* --- upload --------------------------------------------------------------------------------- */
 
 s7_status s7_encode_start_upload(uint16_t reference, unsigned block_type, uint32_t number, s7_bytes *out) {

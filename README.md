@@ -10,9 +10,11 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 - A blocking TCP client with python-snap7's operations: area, DB, counter and timer reads and writes
   split to the negotiated PDU, multi-item reads through the read optimizer, tags, SZL and CPU
   information, the diagnostic buffer, the PLC clock, session passwords, block lists and information,
-  upload, download, delete and PLC control
+  upload, download, delete and PLC control; Snap7's asynchronous jobs (`s7_client_as_*`) and execution time,
+  and block information read from a block in memory (`s7_decode_pg_block_info`)
 - The server emulator on TCP (`s7/server_io.h`, one thread per client) and `s7-server`, which serves
-  the areas of `integration/emulator.py`
+  the areas of `integration/emulator.py`; with Snap7's server events, event and log masks, area locks and
+  read/write callback
 - Partner connections (`s7/partner_io.h`): active or passive, BSEND blocks and USEND frames,
   synchronous and asynchronous, interoperating with python-snap7's Partner
 - A LOGO! client (`s7/logo_client.h`) for VM addresses such as `V10.3` and `VW20`

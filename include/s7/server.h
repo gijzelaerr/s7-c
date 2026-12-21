@@ -29,12 +29,41 @@ typedef struct {
     bool read_only;
 } s7_server_area;
 
-/* What the server shares between its clients: the CPU state and the areas, in registration order. */
+/* One item a client read or wrote (or tried to): the wire area code, the DB number (0 for other areas), the first
+   byte, the bit of a BIT item, the size in bytes, the word length and the item's return code (0xFF: success). */
+typedef struct {
+    bool write;
+    uint8_t code;
+    uint32_t index;
+    uint32_t start;
+    uint8_t bit;
+    uint32_t size;
+    uint8_t word_length;
+    uint8_t result;
+} s7_server_access;
+
+/* Calls the core makes while it answers a read or write item; every member may be NULL.
+   - before: just before an area is looked up for an item (the server's area locks wait here).
+   - rw: when set, items are served by it instead of the registered areas (Snap7's Srv_SetRWAreaCallback):
+     a read fills data[0..size) (for a BIT item, the whole byte at `start`; the core takes the bit), a write
+     gets the bytes in data (for a BIT item, one byte holding 0 or 1). Return true when served; false answers
+     the item with "object does not exist" (0x0A).
+   - after: when an item has been answered (its access, with its return code). */
+typedef struct {
+    void *context;
+    void (*before)(void *context, uint8_t code, uint32_t index);
+    bool (*rw)(void *context, const s7_server_access *access, uint8_t *data);
+    void (*after)(void *context, const s7_server_access *access);
+} s7_server_hooks;
+
+/* What the server shares between its clients: the CPU state and the areas, in registration order, and the
+   hooks (NULL: none). */
 typedef struct {
     uint8_t cpu;
     s7_server_area *areas;
     size_t area_count;
     size_t area_capacity;
+    const s7_server_hooks *hooks;
 } s7_server_core;
 
 /* The wall clock the server answers a clock read with. */

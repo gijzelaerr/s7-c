@@ -169,3 +169,25 @@ long s7c_partner_recv(uint32_t *rid, uint8_t *out, size_t cap) {
     memcpy(out, pd.items[0].data, n); *rid = pd.r_id; s7_partner_data_free(&pd); return (long)n;
 }
 void s7c_partner_stop(void) { s7_partner_free(partner); partner = NULL; }
+
+/* Block info of a block without a PLC, in the text snap7_pg_block_info writes for Snap7 (dates in UTC). */
+static void date_text(const uint8_t *d, char *out) {
+    long days = (long)((unsigned)d[4] << 8 | d[5]); /* days since 1984-01-01 */
+    long z = days + 5113 + 719468; /* civil_from_days, after 1970-01-01 */
+    long era = z / 146097, doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    long day = doy - (153 * mp + 2) / 5 + 1, month = mp < 10 ? mp + 3 : mp - 9;
+    sprintf(out, "%04ld/%02ld/%02ld", y + (month <= 2), month, day);
+}
+int s7c_pg_block_info(const uint8_t *block, size_t size, char *out, size_t n) {
+    s7_block_info i;
+    s7_status s = s7_decode_pg_block_info(block, size, &i);
+    if (s != S7_OK) { snprintf(out, n, "refused"); return 0; }
+    char code[16], intf[16];
+    date_text(i.code_date, code); date_text(i.interface_date, intf);
+    snprintf(out, n, "type %u num %u lang %u flags %u mc7 %u load %u local %u sbb %u sum %u ver %u code %s intf %s "
+             "author '%s' family '%s' header '%s'", i.block_type, i.number, i.language, i.flags, i.mc7_size,
+             (unsigned)i.load_size, i.local_data_size, i.sbb_size, i.checksum, i.version, code, intf, i.author, i.family,
+             i.header);
+    return 1;
+}

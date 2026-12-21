@@ -34,13 +34,21 @@ implement upload or download and refuses both, whichever client asks.
 | `Cli_SetSessionPassword`, `Cli_ClearSessionPassword` | `s7_client_set_session_password`, `clear_session_password` |
 | `Cli_IsoExchangeBuffer` | `s7_client_exchange` |
 | `Cli_GetLastError`, `Cli_ErrorText` | the returned `s7_status`, `s7_status_string`, `s7_client_last_plc_error` |
+| `Cli_AsReadArea`, `Cli_AsWriteArea`, `Cli_AsDBRead`/`AsDBWrite`, `AsEB*`, `AsAB*`, `AsMB*`, `AsTM*`, `AsCT*` | `s7_client_as_read_area`, `s7_client_as_write_area`, `s7_client_as_db_read`/`_write`, `as_eb_`, `as_ab_`, `as_mb_`, `as_tm_`, `as_ct_` |
+| `Cli_AsDBGet`, `Cli_AsDBFill`, `Cli_AsReadSZL`, `Cli_AsReadSZLList`, `Cli_AsListBlocksOfType` | `s7_client_as_db_get`, `as_db_fill`, `as_read_szl`, `as_read_szl_list`, `as_list_blocks_of_type` |
+| `Cli_AsUpload`, `Cli_AsFullUpload`, `Cli_AsDownload`, `Cli_AsCopyRamToRom`, `Cli_AsCompress` | `s7_client_as_upload`, `as_full_upload`, `as_download`, `as_copy_ram_to_rom`, `as_compress` |
+| `Cli_CheckAsCompletion`, `Cli_WaitAsCompletion`, `Cli_SetAsCallback` | `s7_client_check_as_completion`, `s7_client_wait_as_completion`, `s7_client_set_as_callback` |
+| `Cli_GetPgBlockInfo` | `s7_decode_pg_block_info` (no client needed) |
+| `Cli_GetExecTime` | `s7_client_exec_time` |
 
-Only Snap7 has:
+An asynchronous job runs on a thread of its own, as in Snap7; while it runs, the other calls on that client return
+`S7_ERR_BUSY` (Snap7's `errCliJobPending`). The completion callback gets Snap7's operation codes (`s7_client_op`).
 
-- the asynchronous client calls (`Cli_As*`, `Cli_CheckAsCompletion`, `Cli_WaitAsCompletion`, `Cli_SetAsCallback`):
-  s7-c's client is blocking; run it on a thread of your own;
-- `Cli_GetPgBlockInfo`, which reads the header of a block in memory;
-- `Cli_GetExecTime`.
+`s7_decode_pg_block_info` accepts the blocks Snap7's `Cli_GetPgBlockInfo` accepts and reads the same fields
+(`integration/snap7_compat.py` compares them), with two differences: it reads the 2-byte local data and SBB
+lengths as words (Snap7 swaps them as 4-byte values, so it reports them shifted left by 16 bits), and it refuses a
+block whose footer would overlap the code rather than read the footer from there. The dates are the header's 6
+bytes, as `s7_decode_block_info` gives them, where Snap7 writes `YYYY/MM/DD` in local time.
 
 Only s7-c has:
 
@@ -57,9 +65,18 @@ block lists. They differ in:
 
 - upload and download: s7-c's server uploads a DB as a block (compact header, MC7 code, footer) and accepts a
   downloaded block back; Snap7's refuses both;
-- events and callbacks: Snap7's server has an event queue and mask (`Srv_PickEvent`, `Srv_SetMask`), event and
-  read/write callbacks (`Srv_SetEventsCallback`, `Srv_SetRWAreaCallback`) and area locks (`Srv_LockArea`); s7-c's
-  has none, and copies bytes in and out of its areas with `s7_server_read_area` and `s7_server_write_area`;
+- events: both have an event queue (`Srv_PickEvent`, `Srv_ClearEvents`; `s7_server_pick_event`,
+  `s7_server_clear_events`), an events callback and a read events callback (`s7_server_set_events_callback`,
+  `s7_server_set_read_events_callback`), the event and log masks (`s7_server_get_mask`, `s7_server_set_mask`) and
+  event texts (`s7_server_event_text`). s7-c reports python-snap7's events: server start and stop, clients added,
+  refused, failed and gone, and each item read or written successfully, with python-snap7's `SrvArea` code in
+  `param1` where Snap7 puts the wire area code; Snap7 also reports PDU negotiation, SZL, clock, control, directory
+  and security requests, and failed items;
+- area locks (`Srv_LockArea`, `Srv_UnlockArea`; `s7_server_lock_area`, `s7_server_unlock_area`) and the read/write
+  callback that serves areas without registering them (`Srv_SetRWAreaCallback`; `s7_server_set_rw_area_callback`),
+  in both;
+- s7-c copies bytes in and out of its areas with `s7_server_read_area` and `s7_server_write_area`, where a Snap7
+  program shares the area's memory with the server;
 - SZL: Snap7's server offers more SZL IDs (112, against 7 in s7-c's, which are python-snap7's).
 
 ## Partner

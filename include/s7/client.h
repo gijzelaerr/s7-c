@@ -2,7 +2,7 @@
  *
  * Every function returns S7_OK or an error status. When the PLC refuses a request, the status is S7_ERR_PLC and
  * s7_client_last_plc_error() gives the code it answered with. A client is not thread safe: use one per thread or
- * serialize the calls. */
+ * serialize the calls (an asynchronous job, below, is the exception: it runs while the caller goes on). */
 #ifndef S7_CLIENT_H
 #define S7_CLIENT_H
 
@@ -160,6 +160,74 @@ s7_status s7_client_clear_session_password(s7_client *client);
 
 /** Send a raw S7 PDU and return the PDU that answers it (python-snap7's iso_exchange_buffer). */
 s7_status s7_client_exchange(s7_client *client, const uint8_t *pdu, size_t size, s7_bytes *reply);
+
+/** Milliseconds the last area read or write (single or multi-item, and the functions built on them) or the last
+ * asynchronous job took (Snap7's Cli_GetExecTime). 0 before the first. */
+int s7_client_exec_time(const s7_client *client);
+
+/* --- asynchronous jobs (Snap7's Cli_As* functions) -------------------------------------------------------- *
+ *
+ * s7_client_as_*() starts the operation of the same name on a background thread and returns at once: S7_OK
+ * when it started, S7_ERR_BUSY when a job is still running. Buffers passed to it must stay valid until the job
+ * completes. While a job runs, the client belongs to it: any other call that talks to the PLC returns
+ * S7_ERR_BUSY. Collect the result with s7_client_check_as_completion() or s7_client_wait_as_completion(), or
+ * be told by the completion callback. */
+
+/** Snap7's operation codes, passed to the completion callback. */
+typedef enum s7_client_op {
+    S7_OP_READ_AREA = 1,
+    S7_OP_WRITE_AREA = 2,
+    S7_OP_DB_GET = 5,
+    S7_OP_UPLOAD = 6,
+    S7_OP_DOWNLOAD = 7,
+    S7_OP_LIST_BLOCKS_OF_TYPE = 11,
+    S7_OP_READ_SZL_LIST = 12,
+    S7_OP_READ_SZL = 13,
+    S7_OP_COPY_RAM_TO_ROM = 22,
+    S7_OP_COMPRESS = 23,
+    S7_OP_DB_FILL = 28
+} s7_client_op;
+
+/** Called on the job's thread when it completes, with the operation and its result (Cli_SetAsCallback). */
+typedef void (*s7_client_completion)(void *context, s7_client_op op, s7_status result);
+/** Set or (callback NULL) clear the completion callback. */
+void s7_client_set_as_callback(s7_client *client, s7_client_completion callback, void *context);
+/** S7_ERR_BUSY while the job runs; its result once it completed (the job is then collected); S7_ERR_ARGUMENT
+ * when no job was started since the last result was collected. */
+s7_status s7_client_check_as_completion(s7_client *client);
+/** Wait up to timeout_ms (negative: without limit) for the job: its result, or S7_ERR_TIMEOUT while it still
+ * runs. */
+s7_status s7_client_wait_as_completion(s7_client *client, int timeout_ms);
+
+s7_status s7_client_as_read_area(s7_client *client, s7_area area, uint16_t db_number, uint32_t start,
+                                 s7_word_length word_length, uint32_t count, uint8_t *out, size_t out_size);
+s7_status s7_client_as_write_area(s7_client *client, s7_area area, uint16_t db_number, uint32_t start,
+                                  s7_word_length word_length, const uint8_t *data, size_t size);
+s7_status s7_client_as_db_read(s7_client *client, uint16_t db_number, uint32_t start, uint8_t *out, size_t size);
+s7_status s7_client_as_db_write(s7_client *client, uint16_t db_number, uint32_t start, const uint8_t *data,
+                                size_t size);
+s7_status s7_client_as_eb_read(s7_client *client, uint32_t start, uint8_t *out, size_t size);
+s7_status s7_client_as_eb_write(s7_client *client, uint32_t start, const uint8_t *data, size_t size);
+s7_status s7_client_as_ab_read(s7_client *client, uint32_t start, uint8_t *out, size_t size);
+s7_status s7_client_as_ab_write(s7_client *client, uint32_t start, const uint8_t *data, size_t size);
+s7_status s7_client_as_mb_read(s7_client *client, uint32_t start, uint8_t *out, size_t size);
+s7_status s7_client_as_mb_write(s7_client *client, uint32_t start, const uint8_t *data, size_t size);
+s7_status s7_client_as_tm_read(s7_client *client, uint32_t start, uint32_t count, uint8_t *out);
+s7_status s7_client_as_tm_write(s7_client *client, uint32_t start, uint32_t count, const uint8_t *data);
+s7_status s7_client_as_ct_read(s7_client *client, uint32_t start, uint32_t count, uint8_t *out);
+s7_status s7_client_as_ct_write(s7_client *client, uint32_t start, uint32_t count, const uint8_t *data);
+s7_status s7_client_as_db_get(s7_client *client, uint16_t db_number, size_t size, s7_bytes *out);
+s7_status s7_client_as_db_fill(s7_client *client, uint16_t db_number, uint8_t filler, size_t size);
+s7_status s7_client_as_read_szl(s7_client *client, uint16_t id, uint16_t index, s7_bytes *payload);
+s7_status s7_client_as_read_szl_list(s7_client *client, uint16_t **ids, size_t *count);
+s7_status s7_client_as_list_blocks_of_type(s7_client *client, s7_block_type type, s7_block_entry **entries,
+                                           size_t *count);
+s7_status s7_client_as_full_upload(s7_client *client, s7_block_type type, uint16_t number, s7_bytes *block);
+s7_status s7_client_as_upload(s7_client *client, s7_block_type type, uint16_t number, s7_bytes *code);
+s7_status s7_client_as_download(s7_client *client, s7_block_type type, uint16_t number, const uint8_t *block,
+                                size_t size);
+s7_status s7_client_as_copy_ram_to_rom(s7_client *client);
+s7_status s7_client_as_compress(s7_client *client);
 
 #ifdef __cplusplus
 }

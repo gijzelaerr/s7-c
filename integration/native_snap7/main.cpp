@@ -29,6 +29,55 @@ int snap7_partner_connected(void);
 int snap7_partner_send(uint32_t, const uint8_t *, int);
 int snap7_partner_recv(uint32_t *, uint8_t *, int *);
 void snap7_partner_stop(void);
+int s7c_pg_block_info(const uint8_t *, size_t, char *, size_t);
+int snap7_pg_block_info(const unsigned char *, int, char *, size_t);
+}
+
+/* Offline block info (Cli_GetPgBlockInfo): s7-c and Snap7 must accept the same blocks and read the same fields. */
+static void blocks() {
+    struct Case {
+        const char *name;
+        std::vector<uint8_t> bytes;
+    };
+    auto block = [](size_t mc7, size_t extra, const char *author, const char *family, const char *header) {
+        std::vector<uint8_t> b(36 + mc7 + 56 + extra);
+        size_t n = b.size();
+        b[0] = 0x70; b[1] = 0x70; b[2] = 1; b[3] = 0x21; b[4] = 5; b[5] = 0x0A; b[6] = 0x01; b[7] = 0x2C;
+        b[8] = (uint8_t)(n >> 24); b[9] = (uint8_t)(n >> 16); b[10] = (uint8_t)(n >> 8); b[11] = (uint8_t)n;
+        b[16] = 0x01; b[17] = 0x02; b[18] = 0x03; b[19] = 0x04; b[20] = 0x22; b[21] = 0x2D; b[26] = 0x0F; b[27] = 0xA0;
+        b[29] = 20; b[33] = 8; b[34] = (uint8_t)(mc7 >> 8); b[35] = (uint8_t)mc7;
+        for (size_t i = 0; i < mc7; i++) b[36 + i] = (uint8_t)(0xA0 + i);
+        uint8_t* f = b.data() + n - 56;
+        memcpy(f + 20, author, strlen(author)); memcpy(f + 28, family, strlen(family)); memcpy(f + 36, header, strlen(header));
+        f[44] = 0x11; f[46] = 0xBE; f[47] = 0xEF;
+        return b;
+    };
+    std::vector<Case> cases = {
+        {"DB300, 16 B code, names", block(16, 0, "AUTHOR", "FAMILY", "MYDB")},
+        {"DB300, full 8-char names", block(4, 0, "ABCDEFGH", "IJKLMNOP", "QRSTUVWX")},
+        {"DB300, spaces in names", block(4, 0, "A B     ", "F  ", "H")},
+        {"DB300, no code", block(0, 0, "", "", "")},
+        {"DB300, 7 bytes after the footer", block(4, 7, "AUTHOR", "", "")},
+    };
+    std::vector<uint8_t> wrong_size = block(4, 0, "A", "", "");
+    wrong_size.push_back(0);
+    cases.push_back({"load size not the block's size", wrong_size});
+    std::vector<uint8_t> into_footer = block(4, 0, "A", "", "");
+    into_footer[35] = 60;
+    cases.push_back({"code runs into the footer", into_footer});
+    std::vector<uint8_t> no_footer = block(4, 0, "A", "", "");
+    no_footer[35] = (uint8_t)(no_footer.size() - 36);
+    cases.push_back({"code fills the block", no_footer});
+    for (const Case& c : cases) {
+        char ours[512], theirs[512];
+        s7c_pg_block_info(c.bytes.data(), c.bytes.size(), ours, sizeof ours);
+        snap7_pg_block_info(c.bytes.data(), (int)c.bytes.size(), theirs, sizeof theirs);
+        if (!strcmp(ours, theirs))
+            printf("blocks\tpg_block_info: %s\ts7-c and Snap7\tOK (%s)\n", c.name, ours);
+        else
+            printf("blocks\tpg_block_info: %s\ts7-c and Snap7\tFAIL s7-c %s, Snap7 %s\n", c.name, ours, theirs);
+    }
+    fflush(stdout);
 }
 
 static const char *suite_name, *server_name;
@@ -105,6 +154,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "clients")) {
         run_suite("s7-c client", s7c_client_suite, port);
         run_suite("Snap7 client", snap7_client_suite, port);
+        blocks();
     } else {
         partners(port);
     }

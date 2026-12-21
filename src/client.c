@@ -12,10 +12,48 @@
 #include "iso_io.h"
 #include "net.h"
 #include "s7/optimizer.h"
+#include "thread.h"
+
+#ifdef _MSC_VER
+#define S7_THREAD_LOCAL __declspec(thread)
+#else
+#define S7_THREAD_LOCAL _Thread_local
+#endif
 
 #define MAX_VARS 20u
 #define MULTI_READ_MAX_GAP 5u
 #define FRAGMENT_LIMIT 1000u
+
+/* The arguments of an asynchronous job: whatever its synchronous function takes. */
+typedef struct job_args {
+    s7_area area;
+    uint16_t db;
+    uint32_t start;
+    s7_word_length wl;
+    uint32_t count;
+    uint8_t *out;
+    const uint8_t *in;
+    size_t size;
+    uint8_t filler;
+    uint16_t id, index;
+    s7_block_type type;
+    s7_bytes *bytes;
+    uint16_t **ids;
+    s7_block_entry **entries;
+    size_t *found;
+} job_args;
+
+typedef s7_status (*job_fn)(s7_client *c, const job_args *a);
+
+typedef struct client_job {
+    bool started; /* a job was started and its result not collected */
+    bool done;
+    s7_status result;
+    s7_client_op op;
+    job_fn run;
+    job_args args;
+    s7_thread thread;
+} client_job;
 
 struct s7_client {
     s7_socket socket;
@@ -24,7 +62,15 @@ struct s7_client {
     uint16_t reference;
     uint16_t last_plc_error;
     int timeout_ms;
+    int exec_time_ms;
+    s7_mutex lock; /* job, on_done, done_context */
+    client_job job;
+    s7_client_completion on_done;
+    void *done_context;
 };
+
+/* The client whose job this thread runs, so that a job's own requests pass the busy check. */
+static S7_THREAD_LOCAL s7_client *job_owner;
 
 void s7_connect_options_init(s7_connect_options *o) {
     memset(o, 0, sizeof *o);
@@ -41,17 +87,23 @@ s7_client *s7_client_new(void) {
     if (!c) return NULL;
     c->socket = S7_NO_SOCKET;
     c->timeout_ms = 5000;
+    s7_mutex_init(&c->lock);
     return c;
 }
 
 void s7_client_free(s7_client *c) {
     if (!c) return;
+    s7_client_wait_as_completion(c, -1);
     s7_client_disconnect(c);
+    s7_mutex_destroy(&c->lock);
     free(c);
 }
 
+static bool busy(s7_client *c);
+
 void s7_client_disconnect(s7_client *c) {
     if (!c) return;
+    while (busy(c)) s7_sleep_ms(1); /* a running job keeps the connection until it completes */
     if (c->socket != S7_NO_SOCKET) s7_net_close(c->socket);
     c->socket = S7_NO_SOCKET;
     c->connected = false;
@@ -71,8 +123,28 @@ static s7_status send_tpdu(s7_client *c, const uint8_t *tpdu, size_t size) {
     return s7_iso_send_tpdu(c->socket, tpdu, size, c->timeout_ms);
 }
 
+/* True while a job runs on another thread than this one: the connection is the job's. */
+static bool busy(s7_client *c) {
+    if (job_owner == c) return false;
+    s7_mutex_lock(&c->lock);
+    bool running = c->job.started && !c->job.done;
+    s7_mutex_unlock(&c->lock);
+    return running;
+}
+
+/* Every public function that talks to the PLC starts with this. */
+#define GUARD(c)                                                                                                       \
+    do {                                                                                                               \
+        if ((c) && busy(c)) return S7_ERR_BUSY;                                                                        \
+    } while (0)
+
 static s7_status send_pdu(s7_client *c, const uint8_t *pdu, size_t size) {
     return s7_iso_send_pdu(c->socket, pdu, size, c->timeout_ms);
+}
+
+static int elapsed_ms(uint64_t since) {
+    uint64_t ms = s7_now_ms() - since;
+    return ms > (uint64_t)INT32_MAX ? INT32_MAX : (int)ms;
 }
 
 static s7_status receive_pdu(s7_client *c, s7_bytes *pdu) { return s7_iso_recv_pdu(c->socket, pdu, c->timeout_ms); }
@@ -118,6 +190,7 @@ static s7_status consume(s7_client *c, s7_status st) {
 
 s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
     if (!c || !o || !o->host) return S7_ERR_ARGUMENT;
+    if (busy(c)) return S7_ERR_BUSY;
     if (o->rack > 7 || o->slot > 31 || o->timeout_ms <= 0) return S7_ERR_ARGUMENT;
     s7_client_disconnect(c);
     c->timeout_ms = o->timeout_ms;
@@ -169,6 +242,7 @@ s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
 }
 
 s7_status s7_client_exchange(s7_client *c, const uint8_t *pdu, size_t size, s7_bytes *reply) {
+    GUARD(c);
     if (!c || !reply || (size && !pdu)) return S7_ERR_ARGUMENT;
     s7_bytes request = {(uint8_t *)(uintptr_t)pdu, size};
     return exchange(c, &request, reply);
@@ -216,8 +290,8 @@ static uint32_t element_step(s7_word_length wl) {
     return (uint32_t)s7_word_length_size(wl);
 }
 
-s7_status s7_client_read_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
-                              uint32_t count, uint8_t *out, size_t out_size) {
+static s7_status read_area_untimed(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                         uint32_t count, uint8_t *out, size_t out_size) {
     if (!c || (count && !out) || !s7_area_valid(area)) return S7_ERR_ARGUMENT;
     if (!c->connected) return S7_ERR_NOT_CONNECTED;
     if (wl == 0) wl = s7_area_word_length(area);
@@ -238,8 +312,18 @@ s7_status s7_client_read_area(s7_client *c, s7_area area, uint16_t db, uint32_t 
     return S7_OK;
 }
 
-s7_status s7_client_write_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
-                               const uint8_t *data, size_t size) {
+s7_status s7_client_read_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                              uint32_t count, uint8_t *out, size_t out_size) {
+    GUARD(c);
+    if (!c) return S7_ERR_ARGUMENT;
+    uint64_t t0 = s7_now_ms();
+    s7_status st = read_area_untimed(c, area, db, start, wl, count, out, out_size);
+    c->exec_time_ms = elapsed_ms(t0);
+    return st;
+}
+
+static s7_status write_area_untimed(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                          const uint8_t *data, size_t size) {
     if (!c || (size && !data) || !s7_area_valid(area)) return S7_ERR_ARGUMENT;
     if (!c->connected) return S7_ERR_NOT_CONNECTED;
     if (wl == 0) wl = s7_area_word_length(area);
@@ -260,11 +344,23 @@ s7_status s7_client_write_area(s7_client *c, s7_area area, uint16_t db, uint32_t
     return S7_OK;
 }
 
+s7_status s7_client_write_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                               const uint8_t *data, size_t size) {
+    GUARD(c);
+    if (!c) return S7_ERR_ARGUMENT;
+    uint64_t t0 = s7_now_ms();
+    s7_status st = write_area_untimed(c, area, db, start, wl, data, size);
+    c->exec_time_ms = elapsed_ms(t0);
+    return st;
+}
+
 s7_status s7_client_db_read(s7_client *c, uint16_t db, uint32_t start, uint8_t *out, size_t size) {
+    GUARD(c);
     if (size > UINT32_MAX) return S7_ERR_RANGE;
     return s7_client_read_area(c, S7_AREA_DB, db, start, S7_WL_BYTE, (uint32_t)size, out, size);
 }
 s7_status s7_client_db_write(s7_client *c, uint16_t db, uint32_t start, const uint8_t *data, size_t size) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_DB, db, start, S7_WL_BYTE, data, size);
 }
 static s7_status area_read(s7_client *c, s7_area area, uint32_t start, uint8_t *out, size_t size) {
@@ -272,33 +368,43 @@ static s7_status area_read(s7_client *c, s7_area area, uint32_t start, uint8_t *
     return s7_client_read_area(c, area, 0, start, S7_WL_BYTE, (uint32_t)size, out, size);
 }
 s7_status s7_client_eb_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    GUARD(c);
     return area_read(c, S7_AREA_PE, start, out, size);
 }
 s7_status s7_client_eb_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_PE, 0, start, S7_WL_BYTE, data, size);
 }
 s7_status s7_client_ab_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    GUARD(c);
     return area_read(c, S7_AREA_PA, start, out, size);
 }
 s7_status s7_client_ab_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_PA, 0, start, S7_WL_BYTE, data, size);
 }
 s7_status s7_client_mb_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    GUARD(c);
     return area_read(c, S7_AREA_MK, start, out, size);
 }
 s7_status s7_client_mb_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_MK, 0, start, S7_WL_BYTE, data, size);
 }
 s7_status s7_client_tm_read(s7_client *c, uint32_t start, uint32_t count, uint8_t *out) {
+    GUARD(c);
     return s7_client_read_area(c, S7_AREA_TM, 0, start, S7_WL_TIMER, count, out, (size_t)count * 2);
 }
 s7_status s7_client_tm_write(s7_client *c, uint32_t start, uint32_t count, const uint8_t *data) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_TM, 0, start, S7_WL_TIMER, data, (size_t)count * 2);
 }
 s7_status s7_client_ct_read(s7_client *c, uint32_t start, uint32_t count, uint8_t *out) {
+    GUARD(c);
     return s7_client_read_area(c, S7_AREA_CT, 0, start, S7_WL_COUNTER, count, out, (size_t)count * 2);
 }
 s7_status s7_client_ct_write(s7_client *c, uint32_t start, uint32_t count, const uint8_t *data) {
+    GUARD(c);
     return s7_client_write_area(c, S7_AREA_CT, 0, start, S7_WL_COUNTER, data, (size_t)count * 2);
 }
 
@@ -310,6 +416,7 @@ static s7_status db_size(s7_client *c, uint16_t db, size_t *size) {
 }
 
 s7_status s7_client_db_get(s7_client *c, uint16_t db, size_t size, s7_bytes *out) {
+    GUARD(c);
     if (!c || !out) return S7_ERR_ARGUMENT;
     out->data = NULL;
     out->size = 0;
@@ -327,6 +434,7 @@ s7_status s7_client_db_get(s7_client *c, uint16_t db, size_t size, s7_bytes *out
 }
 
 s7_status s7_client_db_fill(s7_client *c, uint16_t db, uint8_t filler, size_t size) {
+    GUARD(c);
     if (!c) return S7_ERR_ARGUMENT;
     if (size == 0) S7_TRY(db_size(c, db, &size));
     uint8_t *data = malloc(size ? size : 1);
@@ -380,7 +488,7 @@ static s7_status scatter(const s7_read_block *b, const uint8_t *data, size_t siz
     return S7_OK;
 }
 
-s7_status s7_client_read_multi(s7_client *c, s7_multi_item *items, size_t count) {
+static s7_status read_multi_untimed(s7_client *c, s7_multi_item *items, size_t count) {
     if (!c || (count && !items)) return S7_ERR_ARGUMENT;
     if (count == 0) return S7_OK;
     if (!c->connected) return S7_ERR_NOT_CONNECTED;
@@ -465,7 +573,16 @@ s7_status s7_client_read_multi(s7_client *c, s7_multi_item *items, size_t count)
     return S7_OK;
 }
 
-s7_status s7_client_write_multi(s7_client *c, const s7_multi_item *items, size_t count) {
+s7_status s7_client_read_multi(s7_client *c, s7_multi_item *items, size_t count) {
+    GUARD(c);
+    if (!c) return S7_ERR_ARGUMENT;
+    uint64_t t0 = s7_now_ms();
+    s7_status st = read_multi_untimed(c, items, count);
+    c->exec_time_ms = elapsed_ms(t0);
+    return st;
+}
+
+static s7_status write_multi_untimed(s7_client *c, const s7_multi_item *items, size_t count) {
     if (!c || (count && !items)) return S7_ERR_ARGUMENT;
     if (count > MAX_VARS) return S7_ERR_ARGUMENT;
     for (size_t i = 0; i < count; i++) {
@@ -480,9 +597,19 @@ s7_status s7_client_write_multi(s7_client *c, const s7_multi_item *items, size_t
     return S7_OK;
 }
 
+s7_status s7_client_write_multi(s7_client *c, const s7_multi_item *items, size_t count) {
+    GUARD(c);
+    if (!c) return S7_ERR_ARGUMENT;
+    uint64_t t0 = s7_now_ms();
+    s7_status st = write_multi_untimed(c, items, count);
+    c->exec_time_ms = elapsed_ms(t0);
+    return st;
+}
+
 /* ---- tags ---- */
 
 s7_status s7_client_read_tag(s7_client *c, const s7_tag *tag, s7_value **values, size_t *count) {
+    GUARD(c);
     if (!c || !tag || !values || !count) return S7_ERR_ARGUMENT;
     size_t size;
     S7_TRY(s7_tag_size(tag, &size));
@@ -497,6 +624,7 @@ s7_status s7_client_read_tag(s7_client *c, const s7_tag *tag, s7_value **values,
 }
 
 s7_status s7_client_write_tag(s7_client *c, const s7_tag *tag, const s7_value *values, size_t count) {
+    GUARD(c);
     if (!c || !tag || (count && !values)) return S7_ERR_ARGUMENT;
     size_t size;
     S7_TRY(s7_tag_size(tag, &size));
@@ -589,6 +717,7 @@ static s7_status user_data(s7_client *c, s7_bytes *first, uint16_t first_ref, ui
 }
 
 s7_status s7_client_read_szl(s7_client *c, uint16_t id, uint16_t index, s7_bytes *payload) {
+    GUARD(c);
     if (!c || !payload) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request;
@@ -597,6 +726,7 @@ s7_status s7_client_read_szl(s7_client *c, uint16_t id, uint16_t index, s7_bytes
 }
 
 s7_status s7_client_read_szl_list(s7_client *c, uint16_t **ids, size_t *count) {
+    GUARD(c);
     if (!c || !ids || !count) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x0000, 0, &p));
@@ -618,6 +748,7 @@ s7_status s7_client_read_szl_list(s7_client *c, uint16_t **ids, size_t *count) {
 }
 
 s7_status s7_client_get_cpu_info(s7_client *c, s7_cpu_info *info) {
+    GUARD(c);
     if (!info) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x001C, 0, &p));
@@ -627,6 +758,7 @@ s7_status s7_client_get_cpu_info(s7_client *c, s7_cpu_info *info) {
 }
 
 s7_status s7_client_get_cpu_state(s7_client *c, s7_cpu_status *state) {
+    GUARD(c);
     if (!state) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x0424, 0, &p));
@@ -636,6 +768,7 @@ s7_status s7_client_get_cpu_state(s7_client *c, s7_cpu_status *state) {
 }
 
 s7_status s7_client_get_cp_info(s7_client *c, s7_cp_info *info) {
+    GUARD(c);
     if (!info) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x0131, 1, &p));
@@ -645,6 +778,7 @@ s7_status s7_client_get_cp_info(s7_client *c, s7_cp_info *info) {
 }
 
 s7_status s7_client_get_order_code(s7_client *c, s7_order_code *code) {
+    GUARD(c);
     if (!code) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x0011, 0, &p));
@@ -654,6 +788,7 @@ s7_status s7_client_get_order_code(s7_client *c, s7_order_code *code) {
 }
 
 s7_status s7_client_get_protection(s7_client *c, s7_protection *protection) {
+    GUARD(c);
     if (!protection) return S7_ERR_ARGUMENT;
     s7_bytes p;
     S7_TRY(s7_client_read_szl(c, 0x0232, 4, &p));
@@ -663,6 +798,7 @@ s7_status s7_client_get_protection(s7_client *c, s7_protection *protection) {
 }
 
 s7_status s7_client_read_diagnostic_buffer(s7_client *c, s7_diag_entry **entries, size_t *count) {
+    GUARD(c);
     if (!entries || !count) return S7_ERR_ARGUMENT;
     *entries = NULL;
     *count = 0;
@@ -690,6 +826,7 @@ s7_status s7_client_read_diagnostic_buffer(s7_client *c, s7_diag_entry **entries
 }
 
 s7_status s7_client_get_plc_datetime(s7_client *c, s7_datetime *value) {
+    GUARD(c);
     if (!c || !value) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request, payload;
@@ -701,6 +838,7 @@ s7_status s7_client_get_plc_datetime(s7_client *c, s7_datetime *value) {
 }
 
 s7_status s7_client_set_plc_datetime(s7_client *c, const s7_datetime *value) {
+    GUARD(c);
     if (!c || !value) return S7_ERR_ARGUMENT;
     uint8_t clock[10];
     S7_TRY(s7_encode_plc_datetime(value, clock));
@@ -713,6 +851,7 @@ s7_status s7_client_set_plc_datetime(s7_client *c, const s7_datetime *value) {
 }
 
 s7_status s7_client_set_plc_system_datetime(s7_client *c) {
+    GUARD(c);
     time_t now = time(NULL);
     struct tm local;
 #ifdef _WIN32
@@ -726,6 +865,7 @@ s7_status s7_client_set_plc_system_datetime(s7_client *c) {
 }
 
 s7_status s7_client_set_session_password(s7_client *c, const char *password) {
+    GUARD(c);
     if (!c || !password) return S7_ERR_ARGUMENT;
     uint8_t encoded[8];
     S7_TRY(s7_encode_password(password, encoded));
@@ -738,6 +878,7 @@ s7_status s7_client_set_session_password(s7_client *c, const char *password) {
 }
 
 s7_status s7_client_clear_session_password(s7_client *c) {
+    GUARD(c);
     if (!c) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request, payload;
@@ -750,6 +891,7 @@ s7_status s7_client_clear_session_password(s7_client *c) {
 /* ---- blocks ---- */
 
 s7_status s7_client_list_blocks(s7_client *c, s7_block_counts *counts) {
+    GUARD(c);
     if (!c || !counts) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request, payload;
@@ -761,6 +903,7 @@ s7_status s7_client_list_blocks(s7_client *c, s7_block_counts *counts) {
 }
 
 s7_status s7_client_list_blocks_of_type(s7_client *c, s7_block_type type, s7_block_entry **entries, size_t *count) {
+    GUARD(c);
     if (!c || !entries || !count || !s7_block_type_valid(type)) return S7_ERR_ARGUMENT;
     *entries = NULL;
     *count = 0;
@@ -785,6 +928,7 @@ s7_status s7_client_list_blocks_of_type(s7_client *c, s7_block_type type, s7_blo
 }
 
 s7_status s7_client_get_block_info(s7_client *c, s7_block_type type, uint16_t number, s7_block_info *info) {
+    GUARD(c);
     if (!c || !info || !s7_block_type_valid(type)) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request, payload;
@@ -870,10 +1014,12 @@ static s7_status upload_blocks(s7_client *c, s7_block_type type, uint16_t number
 }
 
 s7_status s7_client_full_upload(s7_client *c, s7_block_type type, uint16_t number, s7_bytes *block) {
+    GUARD(c);
     return upload_blocks(c, type, number, true, block);
 }
 
 s7_status s7_client_upload(s7_client *c, s7_block_type type, uint16_t number, s7_bytes *code) {
+    GUARD(c);
     return upload_blocks(c, type, number, false, code);
 }
 
@@ -888,6 +1034,7 @@ static s7_status receive_job(s7_client *c, s7_bytes *pdu, s7_job *job) {
 }
 
 s7_status s7_client_download(s7_client *c, s7_block_type type, uint16_t number, const uint8_t *block, size_t size) {
+    GUARD(c);
     if (!c || (size && !block) || !s7_block_type_valid(type)) return S7_ERR_ARGUMENT;
     if (!c->connected) return S7_ERR_NOT_CONNECTED;
     uint32_t mc7;
@@ -959,6 +1106,7 @@ s7_status s7_client_compress(s7_client *c) { return control(c, s7_encode_compres
 s7_status s7_client_copy_ram_to_rom(s7_client *c) { return control(c, s7_encode_copy_ram_to_rom, S7_FUNC_PLC_CONTROL); }
 
 s7_status s7_client_delete(s7_client *c, s7_block_type type, uint16_t number) {
+    GUARD(c);
     if (!c || !s7_block_type_valid(type)) return S7_ERR_ARGUMENT;
     uint16_t ref = next_reference(c);
     s7_bytes request, reply;
@@ -970,4 +1118,229 @@ s7_status s7_client_delete(s7_client *c, s7_block_type type, uint16_t number) {
     st = s7_decode_plc_control(&response, ref, S7_FUNC_PLC_CONTROL);
     s7_bytes_free(&reply);
     return consume(c, st);
+}
+
+int s7_client_exec_time(const s7_client *c) { return c ? c->exec_time_ms : 0; }
+
+/* ---- asynchronous jobs (Snap7's Cli_As* functions): the synchronous function on a background thread ---- */
+
+static s7_status run_read_area(s7_client *c, const job_args *a) {
+    return s7_client_read_area(c, a->area, a->db, a->start, a->wl, a->count, a->out, a->size);
+}
+static s7_status run_write_area(s7_client *c, const job_args *a) {
+    return s7_client_write_area(c, a->area, a->db, a->start, a->wl, a->in, a->size);
+}
+static s7_status run_db_get(s7_client *c, const job_args *a) { return s7_client_db_get(c, a->db, a->size, a->bytes); }
+static s7_status run_db_fill(s7_client *c, const job_args *a) {
+    return s7_client_db_fill(c, a->db, a->filler, a->size);
+}
+static s7_status run_read_szl(s7_client *c, const job_args *a) {
+    return s7_client_read_szl(c, a->id, a->index, a->bytes);
+}
+static s7_status run_read_szl_list(s7_client *c, const job_args *a) {
+    return s7_client_read_szl_list(c, a->ids, a->found);
+}
+static s7_status run_list_blocks_of_type(s7_client *c, const job_args *a) {
+    return s7_client_list_blocks_of_type(c, a->type, a->entries, a->found);
+}
+static s7_status run_full_upload(s7_client *c, const job_args *a) {
+    return s7_client_full_upload(c, a->type, a->db, a->bytes);
+}
+static s7_status run_upload(s7_client *c, const job_args *a) { return s7_client_upload(c, a->type, a->db, a->bytes); }
+static s7_status run_download(s7_client *c, const job_args *a) {
+    return s7_client_download(c, a->type, a->db, a->in, a->size);
+}
+static s7_status run_copy_ram_to_rom(s7_client *c, const job_args *a) {
+    (void)a;
+    return s7_client_copy_ram_to_rom(c);
+}
+static s7_status run_compress(s7_client *c, const job_args *a) {
+    (void)a;
+    return s7_client_compress(c);
+}
+
+static void job_worker(void *argument) {
+    s7_client *c = argument;
+    job_owner = c;
+    s7_mutex_lock(&c->lock); /* s7_client_as_start holds the lock until the job is fully recorded */
+    job_fn run = c->job.run;
+    job_args args = c->job.args;
+    s7_client_op op = c->job.op;
+    s7_mutex_unlock(&c->lock);
+    uint64_t t0 = s7_now_ms();
+    s7_status st = run(c, &args);
+    int took = elapsed_ms(t0);
+    s7_mutex_lock(&c->lock);
+    c->exec_time_ms = took;
+    c->job.result = st;
+    c->job.done = true;
+    s7_client_completion callback = c->on_done;
+    void *context = c->done_context;
+    s7_mutex_unlock(&c->lock);
+    if (callback) callback(context, op, st);
+    job_owner = NULL;
+}
+
+/* Take the finished job's thread (under the lock) so exactly one caller joins it. */
+static s7_thread take_finished(s7_client *c) {
+    c->job.started = false;
+    return c->job.thread;
+}
+
+static s7_status start_job(s7_client *c, s7_client_op op, job_fn run, const job_args *args) {
+    if (!c) return S7_ERR_ARGUMENT;
+    if (job_owner == c) return S7_ERR_BUSY; /* from the completion callback: the job is not collected yet */
+    s7_mutex_lock(&c->lock);
+    if (c->job.started && !c->job.done) {
+        s7_mutex_unlock(&c->lock);
+        return S7_ERR_BUSY;
+    }
+    bool uncollected = c->job.started;
+    s7_thread finished;
+    if (uncollected) finished = take_finished(c);
+    s7_mutex_unlock(&c->lock);
+    if (uncollected) s7_thread_join(finished); /* a finished job nobody asked about: a new one replaces it */
+    if (!c->connected) return S7_ERR_NOT_CONNECTED;
+    s7_mutex_lock(&c->lock);
+    c->job.op = op;
+    c->job.run = run;
+    c->job.args = *args;
+    c->job.done = false;
+    c->job.result = S7_ERR_BUSY;
+    bool ok = s7_thread_start(&c->job.thread, job_worker, c);
+    c->job.started = ok;
+    s7_mutex_unlock(&c->lock);
+    return ok ? S7_OK : S7_ERR_NO_MEMORY;
+}
+
+void s7_client_set_as_callback(s7_client *c, s7_client_completion callback, void *context) {
+    if (!c) return;
+    s7_mutex_lock(&c->lock);
+    c->on_done = callback;
+    c->done_context = context;
+    s7_mutex_unlock(&c->lock);
+}
+
+s7_status s7_client_check_as_completion(s7_client *c) {
+    if (!c || job_owner == c) return S7_ERR_ARGUMENT;
+    s7_mutex_lock(&c->lock);
+    s7_status st = !c->job.started ? S7_ERR_ARGUMENT : !c->job.done ? S7_ERR_BUSY : c->job.result;
+    bool finished = c->job.started && c->job.done;
+    s7_thread thread;
+    if (finished) thread = take_finished(c);
+    s7_mutex_unlock(&c->lock);
+    if (finished) s7_thread_join(thread);
+    return st;
+}
+
+s7_status s7_client_wait_as_completion(s7_client *c, int timeout_ms) {
+    uint64_t deadline = s7_now_ms() + (uint64_t)(timeout_ms < 0 ? 0 : timeout_ms);
+    for (;;) {
+        s7_status st = s7_client_check_as_completion(c);
+        if (st != S7_ERR_BUSY) return st;
+        if (timeout_ms >= 0 && s7_now_ms() >= deadline) return S7_ERR_TIMEOUT;
+        s7_sleep_ms(1);
+    }
+}
+
+s7_status s7_client_as_read_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                                 uint32_t count, uint8_t *out, size_t out_size) {
+    if (count && !out) return S7_ERR_ARGUMENT;
+    job_args a = {.area = area, .db = db, .start = start, .wl = wl, .count = count, .out = out, .size = out_size};
+    return start_job(c, S7_OP_READ_AREA, run_read_area, &a);
+}
+s7_status s7_client_as_write_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
+                                  const uint8_t *data, size_t size) {
+    if (size && !data) return S7_ERR_ARGUMENT;
+    job_args a = {.area = area, .db = db, .start = start, .wl = wl, .in = data, .size = size};
+    return start_job(c, S7_OP_WRITE_AREA, run_write_area, &a);
+}
+static s7_status as_bytes_read(s7_client *c, s7_area area, uint16_t db, uint32_t start, uint8_t *out, size_t size) {
+    if (size > UINT32_MAX) return S7_ERR_RANGE;
+    return s7_client_as_read_area(c, area, db, start, S7_WL_BYTE, (uint32_t)size, out, size);
+}
+s7_status s7_client_as_db_read(s7_client *c, uint16_t db, uint32_t start, uint8_t *out, size_t size) {
+    return as_bytes_read(c, S7_AREA_DB, db, start, out, size);
+}
+s7_status s7_client_as_db_write(s7_client *c, uint16_t db, uint32_t start, const uint8_t *data, size_t size) {
+    return s7_client_as_write_area(c, S7_AREA_DB, db, start, S7_WL_BYTE, data, size);
+}
+s7_status s7_client_as_eb_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    return as_bytes_read(c, S7_AREA_PE, 0, start, out, size);
+}
+s7_status s7_client_as_eb_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    return s7_client_as_write_area(c, S7_AREA_PE, 0, start, S7_WL_BYTE, data, size);
+}
+s7_status s7_client_as_ab_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    return as_bytes_read(c, S7_AREA_PA, 0, start, out, size);
+}
+s7_status s7_client_as_ab_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    return s7_client_as_write_area(c, S7_AREA_PA, 0, start, S7_WL_BYTE, data, size);
+}
+s7_status s7_client_as_mb_read(s7_client *c, uint32_t start, uint8_t *out, size_t size) {
+    return as_bytes_read(c, S7_AREA_MK, 0, start, out, size);
+}
+s7_status s7_client_as_mb_write(s7_client *c, uint32_t start, const uint8_t *data, size_t size) {
+    return s7_client_as_write_area(c, S7_AREA_MK, 0, start, S7_WL_BYTE, data, size);
+}
+s7_status s7_client_as_tm_read(s7_client *c, uint32_t start, uint32_t count, uint8_t *out) {
+    return s7_client_as_read_area(c, S7_AREA_TM, 0, start, S7_WL_TIMER, count, out, (size_t)count * 2);
+}
+s7_status s7_client_as_tm_write(s7_client *c, uint32_t start, uint32_t count, const uint8_t *data) {
+    return s7_client_as_write_area(c, S7_AREA_TM, 0, start, S7_WL_TIMER, data, (size_t)count * 2);
+}
+s7_status s7_client_as_ct_read(s7_client *c, uint32_t start, uint32_t count, uint8_t *out) {
+    return s7_client_as_read_area(c, S7_AREA_CT, 0, start, S7_WL_COUNTER, count, out, (size_t)count * 2);
+}
+s7_status s7_client_as_ct_write(s7_client *c, uint32_t start, uint32_t count, const uint8_t *data) {
+    return s7_client_as_write_area(c, S7_AREA_CT, 0, start, S7_WL_COUNTER, data, (size_t)count * 2);
+}
+s7_status s7_client_as_db_get(s7_client *c, uint16_t db, size_t size, s7_bytes *out) {
+    if (!out) return S7_ERR_ARGUMENT;
+    job_args a = {.db = db, .size = size, .bytes = out};
+    return start_job(c, S7_OP_DB_GET, run_db_get, &a);
+}
+s7_status s7_client_as_db_fill(s7_client *c, uint16_t db, uint8_t filler, size_t size) {
+    job_args a = {.db = db, .filler = filler, .size = size};
+    return start_job(c, S7_OP_DB_FILL, run_db_fill, &a);
+}
+s7_status s7_client_as_read_szl(s7_client *c, uint16_t id, uint16_t index, s7_bytes *payload) {
+    if (!payload) return S7_ERR_ARGUMENT;
+    job_args a = {.id = id, .index = index, .bytes = payload};
+    return start_job(c, S7_OP_READ_SZL, run_read_szl, &a);
+}
+s7_status s7_client_as_read_szl_list(s7_client *c, uint16_t **ids, size_t *count) {
+    if (!ids || !count) return S7_ERR_ARGUMENT;
+    job_args a = {.ids = ids, .found = count};
+    return start_job(c, S7_OP_READ_SZL_LIST, run_read_szl_list, &a);
+}
+s7_status s7_client_as_list_blocks_of_type(s7_client *c, s7_block_type type, s7_block_entry **entries,
+                                           size_t *count) {
+    if (!entries || !count) return S7_ERR_ARGUMENT;
+    job_args a = {.type = type, .entries = entries, .found = count};
+    return start_job(c, S7_OP_LIST_BLOCKS_OF_TYPE, run_list_blocks_of_type, &a);
+}
+s7_status s7_client_as_full_upload(s7_client *c, s7_block_type type, uint16_t number, s7_bytes *block) {
+    if (!block) return S7_ERR_ARGUMENT;
+    job_args a = {.type = type, .db = number, .bytes = block};
+    return start_job(c, S7_OP_UPLOAD, run_full_upload, &a);
+}
+s7_status s7_client_as_upload(s7_client *c, s7_block_type type, uint16_t number, s7_bytes *code) {
+    if (!code) return S7_ERR_ARGUMENT;
+    job_args a = {.type = type, .db = number, .bytes = code};
+    return start_job(c, S7_OP_UPLOAD, run_upload, &a);
+}
+s7_status s7_client_as_download(s7_client *c, s7_block_type type, uint16_t number, const uint8_t *block,
+                                size_t size) {
+    if (size && !block) return S7_ERR_ARGUMENT;
+    job_args a = {.type = type, .db = number, .in = block, .size = size};
+    return start_job(c, S7_OP_DOWNLOAD, run_download, &a);
+}
+s7_status s7_client_as_copy_ram_to_rom(s7_client *c) {
+    job_args a = {0};
+    return start_job(c, S7_OP_COPY_RAM_TO_ROM, run_copy_ram_to_rom, &a);
+}
+s7_status s7_client_as_compress(s7_client *c) {
+    job_args a = {0};
+    return start_job(c, S7_OP_COMPRESS, run_compress, &a);
 }

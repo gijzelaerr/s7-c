@@ -142,3 +142,26 @@ extern "C" int snap7_partner_connected(void) {
 extern "C" int snap7_partner_send(uint32_t rid, const uint8_t *d, int n) { return Par_BSend(par, rid, (void *)d, n); }
 extern "C" int snap7_partner_recv(uint32_t *rid, uint8_t *out, int *n) { longword r = 0; int e = Par_BRecv(par, &r, out, n, 5000); *rid = r; return e; }
 extern "C" void snap7_partner_stop(void) { Par_Stop(par); Par_Destroy(&par); }
+
+static void trimmed(const char *field, char *out) {
+    size_t n = strnlen(field, 8);
+    while (n > 0 && (field[n - 1] == ' ' || field[n - 1] == 0)) n--;
+    memcpy(out, field, n); out[n] = 0;
+}
+extern "C" int snap7_pg_block_info(const unsigned char *block, int size, char *out, size_t n) {
+    S7Object c = Cli_Create();
+    TS7BlockInfo i; memset(&i, 0, sizeof i);
+    int e = Cli_GetPgBlockInfo(c, (void *)block, &i, size);
+    Cli_Destroy(&c);
+    if (e) { snprintf(out, n, "refused"); return 0; }
+    /* Snap7 reads the 2-byte local data and SBB lengths with SwapDWord (s7_micro_client.cpp, GetPgBlockInfo), which
+       puts the value in the upper half: undo that here, s7-c reads them as the words they are */
+    i.LocalData = (int)((unsigned)i.LocalData >> 16);
+    i.SBBLength = (int)((unsigned)i.SBBLength >> 16);
+    char author[9], family[9], header[9];
+    trimmed(i.Author, author); trimmed(i.Family, family); trimmed(i.Header, header);
+    snprintf(out, n, "type %d num %d lang %d flags %d mc7 %d load %d local %d sbb %d sum %d ver %d code %s intf %s "
+             "author '%s' family '%s' header '%s'", i.BlkType, i.BlkNumber, i.BlkLang, i.BlkFlags, i.MC7Size,
+             i.LoadSize, i.LocalData, i.SBBLength, i.CheckSum, i.Version, i.CodeDate, i.IntfDate, author, family, header);
+    return 1;
+}

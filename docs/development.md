@@ -43,3 +43,12 @@ from python-snap7 (it follows Snap7 and s7-lean); `tests/test_requests.c` lists 
 - C11 without extensions, `-Wall -Wextra -Wpedantic -Wconversion -Werror`; C++17 for the wrapper.
 - Decoders never read outside their input; every public function checks its arguments.
 - Commits and pull requests carry no AI attribution.
+
+## Releases
+
+Set `VERSION` in `project()` in `CMakeLists.txt`, rename the `Unreleased` section of `CHANGELOG.md` to that
+version, merge, and push the tag `vX.Y.Z`. The `Release` workflow builds and tests on Linux, macOS and Windows,
+checks that the tag matches the installed `s7/version.h`, and publishes a GitHub release with the source
+archive, an installed tree (library, headers, CMake package, pkg-config file, `s7-cli` and `s7-server`) per
+platform, `SHA256SUMS` and the changelog section as notes. It needs no secrets. A pull request that changes the
+workflow runs its build jobs as a dry run.

@@ -95,7 +95,7 @@ static void test_client_server() {
     CHECK(client.db_read_wstring(1, 46) == u"\u03A9");
     CHECK(throws([&] { client.db_write_string(1, 40, "too long", 4); }) == S7_ERR_ARGUMENT);
     CHECK(throws([&] { client.force_bit(S7_AREA_DB, 0, 0, true); }) == S7_ERR_ARGUMENT);
-    CHECK(client.read_force_table().empty());
+    CHECK(throws([&] { client.read_process_image_partitions(); }) == S7_ERR_PLC);
 
     CHECK(client.get_cpu_state() == S7_CPU_STATUS_RUN);
     client.plc_stop();

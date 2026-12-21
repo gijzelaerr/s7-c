@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -301,7 +302,8 @@ public:
         check(s7_logo_write(get(), address.c_str(), value), "logo_write");
     }
 
-    // Typed DB access and forcing: python-snap7's db_read_* and db_write_*, force_bit, cancel_force, read_force_table.
+    // Typed DB access and forcing: python-snap7's db_read_* and db_write_*, force_bit, cancel_force,
+    // read_process_image_partitions.
 
     bool db_read_bool(std::uint16_t db, std::uint32_t byte_offset, unsigned bit) {
         bool v = false;
@@ -395,12 +397,15 @@ public:
     void cancel_force(s7_area area, std::uint32_t byte_offset, unsigned bit) {
         check(s7_client_cancel_force(get(), area, byte_offset, bit), "cancel_force");
     }
-    std::vector<s7_force_entry> read_force_table() {
-        s7_force_entry* entries = nullptr;
+    /// Which process image partitions are assigned to which OBs (SZL 0x0025), or only those of `ob` (SZL 0x0225).
+    std::vector<s7_process_image_partition> read_process_image_partitions(std::optional<std::uint16_t> ob = {}) {
+        s7_process_image_partition* records = nullptr;
         std::size_t count = 0;
-        check(s7_client_read_force_table(get(), &entries, &count), "read_force_table");
-        std::vector<s7_force_entry> out(entries, entries + count);
-        std::free(entries);
+        check(ob ? s7_client_read_ob_process_image_partitions(get(), *ob, &records, &count)
+                 : s7_client_read_process_image_partitions(get(), &records, &count),
+              "read_process_image_partitions");
+        std::vector<s7_process_image_partition> out(records, records + count);
+        std::free(records);
         return out;
     }
 

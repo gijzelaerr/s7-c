@@ -47,7 +47,7 @@ Only s7-c has:
 - routed connections (another S7 subnet through the CPU), IPv6 and host names;
 - tags in PLC4X and nodeS7 syntax with typed values (`s7_client_read_tag`, `s7_client_write_tag`), typed DB
   access (`s7_client_db_read_int` and the others) and DB specifications;
-- the diagnostic buffer (`s7_client_read_diagnostic_buffer`), the force table and forcing bits;
+- the diagnostic buffer (`s7_client_read_diagnostic_buffer`), the process image partitions (SZL 0x0025) and forcing bits;
 - every codec usable without I/O.
 
 ## Server

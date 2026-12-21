@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Breaking: `s7_client_read_force_table()`, `s7_parse_force_table()`, `s7_force_entry` and
+  `s7::Client::read_force_table()` are gone. SZL 0x0025 is not a force table: Siemens defines it as the assignment
+  of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an SZL.
+  `s7_client_read_process_image_partitions()` (SZL 0x0025), `s7_client_read_ob_process_image_partitions()`
+  (SZL 0x0225), `s7_parse_process_image_partitions()` and `s7::Client::read_process_image_partitions(ob)` read
+  it as python-snap7's `read_process_image_partitions` does, and return the CPU's refusal (S7_ERR_PLC on
+  S7-1200 and S7-1500 CPUs).
 - The server emulator answers a native Snap7 client like a CPU, as python-snap7's does since
   gijzelaerr/python-snap7#1057: SZL 0x0000 has its partial-list header and lists the diagnostic buffer, SZL
   0x00A0 answers one record, an uploaded DB is a whole block (header, MC7 code, 56-byte footer), and a

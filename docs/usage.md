@@ -39,7 +39,8 @@ Typed DB access (`s7/typed.h`) follows python-snap7's `db_read_*`/`db_write_*`: 
 `db_write_real()`, `db_read_string()` (Latin-1 bytes), `db_read_wstring()` (UTF-16 units) and the rest, with
 `s7_encode_string()`/`s7_decode_string()` and the WSTRING pair. `s7_client_force_bit()` and
 `s7_client_cancel_force()` set and clear one input or output bit by a read-modify-write of the process image
-(not the CPU's force function), and `s7_client_read_force_table()` reads SZL 0x0025.
+(not the CPU's force function). `s7_client_read_process_image_partitions()` reads SZL 0x0025, which assigns
+process image partitions to OBs; it is not a force table, and no S7 CPU reports forced bits through an SZL.
 
 `s7_client_read_multi()` reads many ranges in few requests through python-snap7's read optimizer;
 `s7_client_read_tag()`/`s7_client_write_tag()` take PLC4X or nodeS7 addresses parsed with `s7_parse_tag()`

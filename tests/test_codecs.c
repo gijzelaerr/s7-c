@@ -215,22 +215,28 @@ static void test_strings(void) {
     CHECK(s7_decode_wstring((const uint8_t[]){0, 2, 0, 2, 0, 'a'}, 6, units, 4, &length) == S7_ERR_TRUNCATED);
 }
 
-static void test_force_table(void) {
-    const uint8_t raw[] = {0, 8, 0, 2, 0, 0x82, 0, 20, 3, 1, 0, 0, 0, 0x81, 1, 0, 7, 0, 0, 0, 0xFF};
-    s7_force_entry *e;
+static void test_process_image_partitions(void) {
+    /* LENTHDR 4, N_DR 2; the reserved byte (0xAA) and the trailing 0xFF are not read. */
+    const uint8_t raw[] = {0, 4, 0, 2, 0, 0x03, 1, 0, 3, 0x0C, 61, 0xAA, 0xFF};
+    s7_process_image_partition *r;
     size_t n;
-    CHECK(s7_parse_force_table(raw, sizeof raw, &e, &n) == S7_OK && n == 2);
+    CHECK(s7_parse_process_image_partitions(raw, sizeof raw, &r, &n) == S7_OK && n == 2);
     if (n == 2) {
-        CHECK(e[0].area == 0x82 && e[0].byte_offset == 20 && e[0].bit == 3 && e[0].value);
-        CHECK(e[1].area == 0x81 && e[1].byte_offset == 256 && e[1].bit == 7 && !e[1].value);
+        CHECK(r[0].partition == 0 && r[0].usage == 3 && r[0].ob == 1);
+        CHECK(r[1].partition == 3 && r[1].usage == 0x0C && r[1].ob == 61);
     }
-    free(e);
-    CHECK(s7_parse_force_table(raw, 2, &e, &n) == S7_OK && n == 0 && e == NULL);
+    free(r);
+    const uint8_t empty[] = {0, 4, 0, 0};
+    CHECK(s7_parse_process_image_partitions(empty, sizeof empty, &r, &n) == S7_OK && n == 0 && r == NULL);
+    CHECK(s7_parse_process_image_partitions(raw, 3, &r, &n) == S7_ERR_TRUNCATED && r == NULL);
+    CHECK(s7_parse_process_image_partitions(raw, 11, &r, &n) == S7_ERR_TRUNCATED && r == NULL);
+    const uint8_t eight[] = {0, 8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(s7_parse_process_image_partitions(eight, sizeof eight, &r, &n) == S7_ERR_MALFORMED && r == NULL);
 }
 
 int main(void) {
     test_strings();
-    test_force_table();
+    test_process_image_partitions();
     test_server_read_write();
     test_server_session_stream();
     test_partner();

@@ -1,7 +1,7 @@
 /**
  * @file
  * Typed DB access and process-image forcing: python-snap7's `db_read_*`/`db_write_*`, `force_bit`,
- * `cancel_force` and `read_force_table`, and the STRING and WSTRING codecs (`get_string`/`set_string`,
+ * `cancel_force` and `read_process_image_partitions`, and the STRING and WSTRING codecs (`get_string`/`set_string`,
  * `get_wstring`/`set_wstring`).
  *
  * STRING characters are Latin-1 bytes and WSTRING characters UTF-16 code units, as in s7_value.
@@ -88,26 +88,35 @@ s7_status s7_client_db_write_wstring(s7_client *client, uint16_t db_number, uint
 
 /* --- forcing ---------------------------------------------------------------------------------------------- */
 
-/** One forced bit of the force table (SZL 0x0025). */
-typedef struct s7_force_entry {
-    uint16_t area; /**< 0x81 inputs, 0x82 outputs */
-    uint16_t byte_offset;
-    uint8_t bit;
-    bool value;
-} s7_force_entry;
+/** One record of SZL 0x0025, "assignment of process image partitions to OBs" (Siemens, S7-300/S7-400 system
+    status list). SZL 0x0025 is not a force table: no S7 CPU reports forced bits through an SZL. */
+typedef struct s7_process_image_partition {
+    uint8_t partition; /**< process image partition number (0 is OB 1's) */
+    uint8_t usage;     /**< PPI_use: bit 0 inputs and bit 1 outputs updated by the system for the OB, bit 2 inputs and
+                            bit 3 outputs by SYNC_PI/SYNC_PO in a clock-synchronous interrupt OB */
+    uint8_t ob;        /**< the OB the partition is assigned to */
+} s7_process_image_partition;
 
 /** Set or clear one bit of the inputs (S7_AREA_PE) or outputs (S7_AREA_PA) by a read-modify-write of the process
-    image, as python-snap7's force_bit does. It does not use the CPU's force function: the bit does not appear in
-    the force table and the program may overwrite it. S7_ERR_ARGUMENT for another area or a bit over 7. */
+    image, as python-snap7's force_bit does. It does not use the CPU's force function, and the program may
+    overwrite the bit. S7_ERR_ARGUMENT for another area or a bit over 7. */
 s7_status s7_client_force_bit(s7_client *client, s7_area area, uint32_t byte_offset, unsigned bit, bool value);
 /** Clear a bit set with s7_client_force_bit(). */
 s7_status s7_client_cancel_force(s7_client *client, s7_area area, uint32_t byte_offset, unsigned bit);
-/** The force table (SZL 0x0025); empty (NULL, 0) when the CPU has none or refuses the list. Release *entries
-    with free(). */
-s7_status s7_client_read_force_table(s7_client *client, s7_force_entry **entries, size_t *count);
-/** The 8-byte entries of an SZL 0x0025 payload as s7_client_read_szl() returns it (after its LENTHDR/N_DR
-    header); a short tail is ignored. Release *entries with free(). */
-s7_status s7_parse_force_table(const uint8_t *payload, size_t size, s7_force_entry **entries, size_t *count);
+/** Which process image partitions are assigned to which OBs (SZL 0x0025), as python-snap7's
+    read_process_image_partitions reads them. S7-300/S7-400 CPUs answer it; S7-1200/S7-1500 CPUs refuse it
+    (S7_ERR_PLC). Release *records with free(). */
+s7_status s7_client_read_process_image_partitions(s7_client *client, s7_process_image_partition **records,
+                                                  size_t *count);
+/** The process image partitions assigned to OB `ob` (SZL 0x0225). Release *records with free(). */
+s7_status s7_client_read_ob_process_image_partitions(s7_client *client, uint16_t ob,
+                                                     s7_process_image_partition **records, size_t *count);
+/** The records of an SZL 0x0025, 0x0125 or 0x0225 payload as s7_client_read_szl() returns it: the LENTHDR/N_DR
+    header (LENTHDR 4), then N_DR four-byte records (partition, usage, OB, reserved); bytes after them are ignored.
+    S7_ERR_TRUNCATED when the header or a record is missing, S7_ERR_MALFORMED for another record length. Release
+    *records with free(). */
+s7_status s7_parse_process_image_partitions(const uint8_t *payload, size_t size, s7_process_image_partition **records,
+                                            size_t *count);
 
 #ifdef __cplusplus
 }

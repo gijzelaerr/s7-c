@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+- Breaking: `s7_client_read_force_table()`, `s7_parse_force_table()`, `s7_force_entry` and
+  `s7::Client::read_force_table()` are gone. SZL 0x0025 is not a force table: Siemens defines it as the assignment
+  of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an SZL.
+  `s7_client_read_process_image_partitions()` (SZL 0x0025), `s7_client_read_ob_process_image_partitions()`
+  (SZL 0x0225), `s7_parse_process_image_partitions()` and `s7::Client::read_process_image_partitions(ob)` read
+  it as python-snap7's `read_process_image_partitions` does, and return the CPU's refusal (S7_ERR_PLC on
+  S7-1200 and S7-1500 CPUs).
 - What Snap7 had and s7-c did not: asynchronous client jobs (`s7_client_as_*`, `s7_client_check_as_completion`,
   `s7_client_wait_as_completion`, `s7_client_set_as_callback`), `s7_client_exec_time`, offline block information
   (`s7_decode_pg_block_info`, compared with Snap7's `Cli_GetPgBlockInfo` in `integration/snap7_compat.py`), and
   the server's events (queue, events and read events callbacks, event and log masks, event texts), area locks,
   read/write callback and client limit (`s7_server_set_max_clients`). The C++ wrapper has them too.
-
 - The server emulator answers a native Snap7 client like a CPU, as python-snap7's does since
   gijzelaerr/python-snap7#1057: SZL 0x0000 has its partial-list header and lists the diagnostic buffer, SZL
   0x00A0 answers one record, an uploaded DB is a whole block (header, MC7 code, 56-byte footer), and a

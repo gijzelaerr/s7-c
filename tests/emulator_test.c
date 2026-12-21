@@ -323,11 +323,12 @@ static void test_force(s7_client *c) {
     CHECK(b == 0x80);
     CHECK(s7_client_force_bit(c, S7_AREA_DB, 0, 0, true) == S7_ERR_ARGUMENT);
     CHECK(s7_client_force_bit(c, S7_AREA_PA, 0, 8, true) == S7_ERR_ARGUMENT);
-    /* The emulator does not serve SZL 0x0025: the table is empty and the connection stays usable. */
-    s7_force_entry *entries = NULL;
+    /* The emulator does not serve SZL 0x0025, like an S7-1200/1500: the refusal is an error and the connection
+       stays usable. */
+    s7_process_image_partition *records = NULL;
     size_t count = 1;
-    OK(s7_client_read_force_table(c, &entries, &count));
-    CHECK(entries == NULL && count == 0);
+    CHECK(s7_client_read_process_image_partitions(c, &records, &count) == S7_ERR_PLC);
+    CHECK(records == NULL && count == 0);
     OK(s7_client_ab_read(c, 20, &b, 1));
     CHECK(b == 0x01);
 }

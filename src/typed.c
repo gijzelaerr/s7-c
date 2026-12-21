@@ -263,40 +263,48 @@ s7_status s7_client_cancel_force(s7_client *c, s7_area area, uint32_t byte_offse
     return s7_client_force_bit(c, area, byte_offset, bit, false);
 }
 
-s7_status s7_parse_force_table(const uint8_t *payload, size_t size, s7_force_entry **entries, size_t *count) {
-    if (!entries || !count) return S7_ERR_ARGUMENT;
-    *entries = NULL;
+s7_status s7_parse_process_image_partitions(const uint8_t *payload, size_t size, s7_process_image_partition **records,
+                                            size_t *count) {
+    if (!records || !count) return S7_ERR_ARGUMENT;
+    *records = NULL;
     *count = 0;
-    if (!payload || size < 4) return S7_OK;
-    size_t n = (size - 4) / 8;
+    if (!payload || size < 4) return S7_ERR_TRUNCATED;
+    unsigned length = (unsigned)(payload[0] << 8 | payload[1]);
+    size_t n = (size_t)(payload[2] << 8 | payload[3]);
+    if (length != 4) return S7_ERR_MALFORMED;
+    if (size - 4 < 4 * n) return S7_ERR_TRUNCATED;
     if (n == 0) return S7_OK;
-    s7_force_entry *e = calloc(n, sizeof *e);
-    if (!e) return S7_ERR_NO_MEMORY;
+    s7_process_image_partition *r = calloc(n, sizeof *r);
+    if (!r) return S7_ERR_NO_MEMORY;
     for (size_t i = 0; i < n; i++) {
-        const uint8_t *r = payload + 4 + 8 * i;
-        e[i].area = (uint16_t)(r[0] << 8 | r[1]);
-        e[i].byte_offset = (uint16_t)(r[2] << 8 | r[3]);
-        e[i].bit = r[4];
-        e[i].value = r[5] != 0;
+        const uint8_t *p = payload + 4 + 4 * i;
+        r[i].partition = p[0];
+        r[i].usage = p[1];
+        r[i].ob = p[2];
     }
-    *entries = e;
+    *records = r;
     *count = n;
     return S7_OK;
 }
 
-s7_status s7_client_read_force_table(s7_client *c, s7_force_entry **entries, size_t *count) {
-    if (!entries || !count) return S7_ERR_ARGUMENT;
-    *entries = NULL;
+static s7_status read_partitions(s7_client *c, uint16_t id, uint16_t index, s7_process_image_partition **records,
+                                 size_t *count) {
+    if (!records || !count) return S7_ERR_ARGUMENT;
+    *records = NULL;
     *count = 0;
     s7_bytes payload = {NULL, 0};
-    s7_status st = s7_client_read_szl(c, 0x0025, 0, &payload);
-    if (st != S7_OK) {
-        /* python-snap7 returns an empty table when the CPU refuses the list or answers it badly. */
-        bool refused = st == S7_ERR_PLC || st == S7_ERR_PROTOCOL || st == S7_ERR_MALFORMED ||
-                       st == S7_ERR_TRUNCATED || st == S7_ERR_UNSUPPORTED;
-        return refused && s7_client_connected(c) ? S7_OK : st;
-    }
-    st = s7_parse_force_table(payload.data, payload.size, entries, count);
+    s7_status st = s7_client_read_szl(c, id, index, &payload);
+    if (st != S7_OK) return st;
+    st = s7_parse_process_image_partitions(payload.data, payload.size, records, count);
     s7_bytes_free(&payload);
     return st;
+}
+
+s7_status s7_client_read_process_image_partitions(s7_client *c, s7_process_image_partition **records, size_t *count) {
+    return read_partitions(c, 0x0025, 0, records, count);
+}
+
+s7_status s7_client_read_ob_process_image_partitions(s7_client *c, uint16_t ob, s7_process_image_partition **records,
+                                                     size_t *count) {
+    return read_partitions(c, 0x0225, ob, records, count);
 }

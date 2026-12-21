@@ -82,6 +82,21 @@ static void test_client_server() {
     }
     CHECK(throws([&] { client.db_read(9, 0, 1); }) == S7_ERR_PLC);
 
+    /* Typed DB access and forcing. */
+    client.db_write_dint(1, 24, -100000);
+    CHECK(client.db_read_dint(1, 24) == -100000);
+    client.db_write_lreal(1, 28, -2.25);
+    CHECK(client.db_read_lreal(1, 28) == -2.25);
+    client.db_write_bool(1, 36, 3, true);
+    CHECK(client.db_read_bool(1, 36, 3) && client.db_read_byte(1, 36) == (36 | 8));
+    client.db_write_string(1, 40, "hi", 4);
+    CHECK(client.db_read_string(1, 40) == "hi");
+    client.db_write_wstring(1, 46, u"\u03A9", 2);
+    CHECK(client.db_read_wstring(1, 46) == u"\u03A9");
+    CHECK(throws([&] { client.db_write_string(1, 40, "too long", 4); }) == S7_ERR_ARGUMENT);
+    CHECK(throws([&] { client.force_bit(S7_AREA_DB, 0, 0, true); }) == S7_ERR_ARGUMENT);
+    CHECK(client.read_force_table().empty());
+
     CHECK(client.get_cpu_state() == S7_CPU_STATUS_RUN);
     client.plc_stop();
     CHECK(server.cpu_state() == S7_SERVER_CPU_STOP);

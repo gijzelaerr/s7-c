@@ -36,7 +36,8 @@ and aims to cover everything python-snap7 ships: the client, the server emulator
 
 CI also runs the client and `s7-cli` against python-snap7's server emulator, runs the same client
 tests and python-snap7's client against `s7-server`, and compares the request bytes with
-python-snap7's, and runs python-snap7's Partner against the C partner both ways.
+python-snap7's, and runs python-snap7's Partner against the C partner both ways. It also runs s7-c's client,
+server and partner against native [Snap7](https://snap7.sourceforge.net/)'s; [docs/snap7.md](docs/snap7.md) compares the two.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has not been tested against a

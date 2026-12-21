@@ -7,6 +7,9 @@
 
 #include "buffer.h"
 
+/* The footer an uploaded block ends with: Snap7's TS7BlockFooter (src/core/s7_types.h in davenardella/snap7). */
+#define S7_BLOCK_FOOTER_SIZE 56u
+
 /* ---- areas ---- */
 
 void s7_server_core_init(s7_server_core *core, uint8_t cpu) {
@@ -86,6 +89,7 @@ struct s7_server_session {
     uint32_t download_block;
     s7_buf download_data;
     int64_t download_max;
+    int64_t download_mc7;
     phase download_phase;
     uint16_t download_sequence;
     /* ISO connection */
@@ -479,8 +483,14 @@ static bool szl_data(uint8_t cpu, unsigned id, s7_buf *b) {
         uint8_t d[24] = {0, 20, 0, 1, (uint8_t)(event >> 8), (uint8_t)event, 0xFF, cpu};
         s7_buf_append(b, d, 24);
     } else if (id == 0x0000) {
-        static const uint8_t d[12] = {0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24};
-        s7_buf_append(b, d, 12);
+        /* LENTHDR 2, N_DR 7, the IDs */
+        static const uint8_t d[18] = {0x00, 0x02, 0x00, 0x07, 0x00, 0x00, 0x00, 0x11, 0x00,
+                                      0x1C, 0x00, 0xA0, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24};
+        s7_buf_append(b, d, sizeof d);
+    } else if (id == 0x00A0) {
+        /* the diagnostic buffer: one record, event 0x4302 at 2024-01-01 00:00:00.000 (a Monday) */
+        static const uint8_t d[24] = {0, 20, 0, 1, 0x43, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24, 0x01, 0x01, 0, 0, 0, 0, 0x02};
+        s7_buf_append(b, d, sizeof d);
     } else {
         return false;
     }
@@ -717,7 +727,7 @@ static void start_upload(s7_server_core *core, s7_server_session *s, const reque
     s7_buf_init(&params);
     static const uint8_t head[11] = {0x1D, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0};
     s7_buf_append(&params, head, 11);
-    digits5(&params, (uint64_t)a->size + 36);
+    digits5(&params, 36 + (uint64_t)a->size + S7_BLOCK_FOOTER_SIZE);
     ack_data(out, r->sequence, params.data, params.size, NULL, 0);
     s7_buf_free(&params);
     s->uploading = true;
@@ -732,20 +742,21 @@ static void upload(s7_server_core *core, s7_server_session *s, const request *r,
         return;
     }
     s7_server_area *a = s7_server_core_area(core, 0x84, s->upload_block);
-    const uint8_t *block = a ? a->data : NULL;
-    size_t size = a ? a->size : 0;
+    const uint8_t *code = a ? a->data : NULL;
+    size_t code_size = a ? a->size : 0;
+    size_t size = code_size + S7_BLOCK_FOOTER_SIZE; /* the DB bytes as MC7 code, then a zero footer */
     uint8_t header[36] = {0};
     size_t hn = 0;
     if (s->upload_offset == 0) {
-        if (s->upload_block > 65535 || size > 65535) {
+        if (s->upload_block > 65535 || code_size > 65535) {
             error_reply(out, r->sequence, 0x8000);
             return;
         }
         static const uint8_t start[6] = {0, 0, 1, 0, 5, 0x0A};
         memcpy(header, start, 6);
         put16(header + 6, s->upload_block);
-        put32(header + 8, (uint64_t)size + 36);
-        put16(header + 34, size);
+        put32(header + 8, 36 + (uint64_t)size);
+        put16(header + 34, code_size);
         hn = 36;
     }
     size_t offset = s->upload_offset < size ? s->upload_offset : size;
@@ -758,7 +769,7 @@ static void upload(s7_server_core *core, s7_server_session *s, const request *r,
     s7_buf_u8(&data, 0);
     s7_buf_u8(&data, 0xFB);
     s7_buf_append(&data, header, hn);
-    if (chunk) s7_buf_append(&data, block + offset, chunk);
+    for (size_t i = offset; i < offset + chunk; i++) s7_buf_u8(&data, i < code_size ? code[i] : 0);
     uint8_t params[2] = {0x1E, next >= size ? 0 : 1};
     ack_data(out, r->sequence, params, 2, data.data, data.size);
     s7_buf_free(&data);
@@ -776,13 +787,21 @@ static void end_upload(s7_server_core *core, s7_server_session *s, const request
         error_reply(out, r->sequence, 0x8000);
         return;
     }
-    if (s->upload_offset < a->size) {
+    if (s->upload_offset < a->size + S7_BLOCK_FOOTER_SIZE) {
         error_reply(out, r->sequence, 0x8104);
         return;
     }
     static const uint8_t params[1] = {0x1F};
     ack_data(out, r->sequence, params, 1, NULL, 0);
     s->uploading = false;
+}
+
+static size_t a_size_or_zero(const s7_server_area *a) { return a ? a->size : 0; }
+
+/* Downloaded bytes that are a DB block: a compact header (format 1, language DB) declaring `mc7` bytes of MC7
+   code, which the bytes hold after the header (python-snap7's _is_block). */
+static bool is_block(const uint8_t *data, size_t size, int64_t mc7) {
+    return mc7 >= 0 && (int64_t)size >= 36 + mc7 && data[2] == 1 && data[4] == 5 && (int64_t)be16(data + 34) == mc7;
 }
 
 static void request_download(s7_server_core *core, s7_server_session *s, const request *r, s7_buf *out) {
@@ -799,7 +818,10 @@ static void request_download(s7_server_core *core, s7_server_session *s, const r
         return;
     }
     s7_server_area *a = s7_server_core_area(core, 0x84, (uint32_t)num);
-    if (!a || declared > a->size || mc7 > declared) {
+    /* Bytes that fit the DB are stored as they are; a larger download must be a block whose MC7 code fits. */
+    bool fits = declared <= a_size_or_zero(a);
+    bool may_be_block = mc7 <= a_size_or_zero(a) && declared >= mc7 + 36;
+    if (!a || mc7 > declared || !(fits || may_be_block)) {
         error_reply(out, r->sequence, 0x8104);
         return;
     }
@@ -809,6 +831,7 @@ static void request_download(s7_server_core *core, s7_server_session *s, const r
     s->download_block = (uint32_t)num;
     s7_buf_clear(&s->download_data);
     s->download_max = (int64_t)declared;
+    s->download_mc7 = (int64_t)mc7;
     s->download_phase = PHASE_START_ACK;
     s->download_sequence = r->sequence;
 }
@@ -847,9 +870,15 @@ static bool download_response(s7_server_core *core, s7_server_session *s, const 
         const uint8_t *params = pdu + 12, *data = pdu + 12 + pl;
         if (s->download_phase == PHASE_FINISH) {
             s7_server_area *a = s7_server_core_area(core, 0x84, s->download_block);
+            const uint8_t *stored = s->download_data.data;
+            size_t stored_size = s->download_data.size;
+            if (is_block(stored, stored_size, s->download_mc7)) {
+                stored += 36;
+                stored_size = (size_t)s->download_mc7;
+            }
             if (pl == 1 && params[0] == 0x1C && dl == 0 && a && (int64_t)s->download_data.size == s->download_max &&
-                s->download_data.size <= a->size) {
-                if (s->download_data.size) memcpy(a->data, s->download_data.data, s->download_data.size);
+                stored_size <= a->size) {
+                if (stored_size) memcpy(a->data, stored, stored_size);
                 end_download(s);
                 return false;
             }

@@ -841,14 +841,6 @@ static s7_status upload_blocks(s7_client *c, s7_block_type type, uint16_t number
         const uint8_t *data;
         size_t size;
         st = consume(c, s7_decode_upload(&response, ref, &last, &data, &size));
-        if (st == S7_OK && fragment == 0 && !header) {
-            if (size < 36)
-                st = io_failed(c, S7_ERR_PROTOCOL);
-            else {
-                data += 36;
-                size -= 36;
-            }
-        }
         if (st == S7_OK) s7_buf_append(&block, data, size);
         s7_bytes_free(&reply);
     }
@@ -858,6 +850,16 @@ static s7_status upload_blocks(s7_client *c, s7_block_type type, uint16_t number
         if (st == S7_OK) {
             st = simple_job(c, &request, ref, s7_decode_end_upload);
             s7_bytes_free(&request);
+        }
+    }
+    if (st == S7_OK && !header) {
+        /* The MC7 code: the size the compact header declares, right after it (a footer follows it). */
+        size_t mc7 = block.size >= 36 ? (size_t)(block.data[34] << 8 | block.data[35]) : 0;
+        if (block.size < 36 || 36 + mc7 > block.size)
+            st = S7_ERR_PROTOCOL;
+        else {
+            memmove(block.data, block.data + 36, mc7);
+            block.size = mc7;
         }
     }
     if (st != S7_OK) {

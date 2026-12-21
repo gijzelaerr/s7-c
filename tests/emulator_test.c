@@ -154,8 +154,17 @@ static void test_system(s7_client *c) {
     uint16_t *ids = NULL;
     size_t n = 0;
     OK(s7_client_read_szl_list(c, &ids, &n));
-    CHECK(n > 0);
+    /* the IDs after the partial-list header, the diagnostic buffer among them */
+    bool diagnostic_listed = false;
+    for (size_t i = 0; i < n; i++)
+        if (ids[i] == 0x00A0) diagnostic_listed = true;
+    CHECK(n == 7 && ids[0] == 0x0000 && diagnostic_listed);
     free(ids);
+    s7_diag_entry *entries = NULL;
+    size_t entry_count = 0;
+    OK(s7_client_read_diagnostic_buffer(c, &entries, &entry_count));
+    CHECK(entry_count == 1 && entries[0].event_id == 0x4302);
+    free(entries);
     s7_cpu_info cpu;
     OK(s7_client_get_cpu_info(c, &cpu));
     CHECK(cpu.module_type_name[0] != '\0');
@@ -197,7 +206,18 @@ static void test_blocks(s7_client *c) {
     s7_bytes full = {0}, code = {0};
     OK(s7_client_full_upload(c, S7_BLOCK_DB, 1, &full));
     OK(s7_client_upload(c, S7_BLOCK_DB, 1, &code));
-    CHECK(full.size >= 36 && code.size + 36 <= full.size);
+    /* compact header, the DB bytes as MC7 code, the 56-byte footer; upload returns the MC7 code */
+    CHECK(full.size == 36 + code.size + 56);
+    CHECK((size_t)(full.data[34] << 8 | full.data[35]) == code.size);
+    CHECK(memcmp(full.data + 36, code.data, code.size) == 0);
+    /* The uploaded block is larger than its DB and downloads back: the DB gets its MC7 code. */
+    uint8_t zeros[16] = {0};
+    OK(s7_client_db_write(c, 1, 0, zeros, sizeof zeros));
+    OK(s7_client_download(c, S7_BLOCK_DB, 1, full.data, full.size));
+    s7_bytes again = {0};
+    OK(s7_client_upload(c, S7_BLOCK_DB, 1, &again));
+    CHECK(again.size == code.size && memcmp(again.data, code.data, code.size) == 0);
+    s7_bytes_free(&again);
     s7_bytes_free(&full);
     s7_bytes_free(&code);
 

@@ -183,41 +183,85 @@ static uint64_t byte_count(uint8_t wl, uint64_t count) {
     return count;
 }
 
-/* _read_from_memory_area: the return code and the bytes. */
-static uint8_t read_area(s7_server_core *core, uint8_t code, uint32_t index, uint64_t start, uint64_t count,
-                         const uint8_t **data, size_t *size) {
+static void hook_before(s7_server_core *core, uint8_t code, uint32_t index) {
+    if (core->hooks && core->hooks->before) core->hooks->before(core->hooks->context, code, index);
+}
+
+static bool hooked_rw(const s7_server_core *core) { return core->hooks && core->hooks->rw; }
+
+static uint8_t hook_after(s7_server_core *core, bool write, const spec *s, uint64_t size, uint8_t rc) {
+    if (core->hooks && core->hooks->after) {
+        s7_server_access a = {write, s->area, s->db, s->start, s->bit, (uint32_t)size, s->word_length, rc};
+        core->hooks->after(core->hooks->context, &a);
+    }
+    return rc;
+}
+
+/* _read_from_memory_area: the return code and the bytes. With an rw hook the bytes are in `scratch`, which the
+   caller frees. */
+static uint8_t read_area(s7_server_core *core, const spec *s, uint64_t count, const uint8_t **data, size_t *size,
+                         uint8_t **scratch) {
     *data = NULL;
     *size = 0;
-    s7_server_area *a = s7_server_core_area(core, code, index);
+    *scratch = NULL;
+    hook_before(core, s->area, s->db);
+    if (hooked_rw(core)) {
+        if (count > 65535) return 0x05;
+        uint8_t *buffer = calloc(count ? (size_t)count : 1, 1);
+        if (!buffer) return 0x05;
+        s7_server_access a = {false, s->area, s->db, s->start, s->bit, (uint32_t)count, s->word_length, 0xFF};
+        if (!core->hooks->rw(core->hooks->context, &a, buffer)) {
+            free(buffer);
+            return 0x0A;
+        }
+        *scratch = buffer;
+        *data = buffer;
+        *size = (size_t)count;
+        return 0xFF;
+    }
+    s7_server_area *a = s7_server_core_area(core, s->area, s->db);
     if (!a) return 0x0A;
-    if (start + count > a->size) return 0x05;
-    *data = a->data + start;
+    if (s->start + count > a->size) return 0x05;
+    *data = a->data + s->start;
     *size = (size_t)count;
     return 0xFF;
 }
 
-static uint8_t write_item(s7_server_core *core, uint8_t code, uint32_t index, uint64_t start, const uint8_t *w,
-                          size_t n) {
-    s7_server_area *a = s7_server_core_area(core, code, index);
+static uint8_t hooked_write(s7_server_core *core, const spec *s, const uint8_t *w, size_t n) {
+    s7_server_access a = {true, s->area, s->db, s->start, s->bit, (uint32_t)n, s->word_length, 0xFF};
+    uint8_t value = n ? (uint8_t)(w[0] & 1) : 0;
+    if (s->word_length == 0x01) {
+        if (n == 0) return 0x07;
+        a.size = 1;
+        w = &value;
+    }
+    return core->hooks->rw(core->hooks->context, &a, (uint8_t *)(uintptr_t)w) ? 0xFF : 0x0A;
+}
+
+static uint8_t write_item(s7_server_core *core, const spec *s, const uint8_t *w, size_t n) {
+    hook_before(core, s->area, s->db);
+    if (hooked_rw(core)) return hooked_write(core, s, w, n);
+    s7_server_area *a = s7_server_core_area(core, s->area, s->db);
     if (!a) return 0x0A;
     if (a->read_only) return 0x03;
-    if (start + n > a->size) return 0x05;
-    if (n) memcpy(a->data + start, w, n);
+    if (s->start + (uint64_t)n > a->size) return 0x05;
+    if (n) memcpy(a->data + s->start, w, n);
     return 0xFF;
 }
 
-static uint8_t write_bit(s7_server_core *core, uint8_t code, uint32_t index, uint64_t start, uint8_t bit,
-                         const uint8_t *w, size_t n) {
-    s7_server_area *a = s7_server_core_area(core, code, index);
+static uint8_t write_bit(s7_server_core *core, const spec *s, const uint8_t *w, size_t n) {
+    hook_before(core, s->area, s->db);
+    if (hooked_rw(core)) return hooked_write(core, s, w, n);
+    s7_server_area *a = s7_server_core_area(core, s->area, s->db);
     if (!a) return 0x0A;
     if (a->read_only) return 0x03;
     if (n == 0) return 0x07;
-    if (start >= a->size) return 0x05;
-    uint8_t mask = (uint8_t)(1u << bit);
+    if (s->start >= a->size) return 0x05;
+    uint8_t mask = (uint8_t)(1u << s->bit);
     if (w[0] & 1)
-        a->data[start] |= mask;
+        a->data[s->start] |= mask;
     else
-        a->data[start] &= (uint8_t)~mask;
+        a->data[s->start] &= (uint8_t)~mask;
     return 0xFF;
 }
 
@@ -273,7 +317,9 @@ static void handle_read(s7_server_core *core, const request *r, s7_buf *out) {
             bool last = i + 1 == count;
             const uint8_t *d;
             size_t dn;
-            uint8_t rc = read_area(core, s->area, s->db, s->start, byte_count(s->word_length, s->count), &d, &dn);
+            uint8_t *scratch;
+            uint64_t want = byte_count(s->word_length, s->count);
+            uint8_t rc = read_area(core, s, want, &d, &dn, &scratch);
             if (rc != 0xFF) {
                 uint8_t item[4] = {rc, 0, 0, 0};
                 s7_buf_append(&data, item, 4);
@@ -290,6 +336,8 @@ static void handle_read(s7_server_core *core, const request *r, s7_buf *out) {
                 s7_buf_append(&data, d, dn);
                 if (!last && dn % 2) s7_buf_u8(&data, 0);
             }
+            free(scratch);
+            hook_after(core, false, s, want, too_long ? 0x05 : rc);
         }
         if (too_long || data.size > 65535)
             error_reply(out, r->sequence, 0x8000);
@@ -307,7 +355,9 @@ static void handle_read(s7_server_core *core, const request *r, s7_buf *out) {
     }
     const uint8_t *d;
     size_t dn;
-    uint8_t rc = read_area(core, s.area, s.db, s.start, byte_count(s.word_length, s.count), &d, &dn);
+    uint8_t *scratch;
+    uint64_t want = byte_count(s.word_length, s.count);
+    uint8_t rc = read_area(core, &s, want, &d, &dn, &scratch);
     bool is_bit = s.word_length == 0x01;
     uint8_t bit_value;
     if (is_bit && rc == 0xFF && dn) {
@@ -318,7 +368,9 @@ static void handle_read(s7_server_core *core, const request *r, s7_buf *out) {
     uint8_t ts = rc != 0xFF ? 0x00 : is_bit ? 0x03 : 0x04;
     uint64_t len = is_bit ? dn : (uint64_t)dn * 8;
     if (len > 65535) {
+        free(scratch);
         error_reply(out, r->sequence, 0x8000);
+        hook_after(core, false, &s, want, 0x05);
         return;
     }
     s7_buf data;
@@ -327,9 +379,11 @@ static void handle_read(s7_server_core *core, const request *r, s7_buf *out) {
     s7_buf_u8(&data, ts);
     s7_buf_u16(&data, (uint16_t)len);
     s7_buf_append(&data, d, dn);
+    free(scratch);
     static const uint8_t params[2] = {0x04, 0x01};
     ack_data(out, r->sequence, params, 2, data.data, data.size);
     s7_buf_free(&data);
+    hook_after(core, false, &s, want, rc);
 }
 
 static void handle_write(s7_server_core *core, const request *r, s7_buf *out) {
@@ -361,8 +415,9 @@ static void handle_write(s7_server_core *core, const request *r, s7_buf *out) {
                 rcs[count++] = 0x07;
                 continue;
             }
-            rcs[count++] = s.word_length == 0x01 ? write_bit(core, s.area, s.db, s.start, s.bit, w, got)
-                                                 : write_item(core, s.area, s.db, s.start, w, got);
+            rcs[count] = s.word_length == 0x01 ? write_bit(core, &s, w, got) : write_item(core, &s, w, got);
+            hook_after(core, true, &s, got, rcs[count]);
+            count++;
         }
         uint8_t params[2] = {0x05, (uint8_t)count};
         ack_data(out, r->sequence, params, 2, rcs, count);
@@ -380,10 +435,10 @@ static void handle_write(s7_server_core *core, const request *r, s7_buf *out) {
         error_reply(out, r->sequence, 0x8001);
         return;
     }
-    uint8_t rc = s.word_length == 0x01 ? write_bit(core, s.area, s.db, s.start, s.bit, w, wn)
-                                       : write_item(core, s.area, s.db, s.start, w, wn);
+    uint8_t rc = s.word_length == 0x01 ? write_bit(core, &s, w, wn) : write_item(core, &s, w, wn);
     static const uint8_t params[2] = {0x05, 0x01};
     ack_data(out, r->sequence, params, 2, &rc, 1);
+    hook_after(core, true, &s, wn, rc);
 }
 
 static void handle_setup(s7_server_session *session, const request *r, s7_buf *out) {

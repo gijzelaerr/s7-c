@@ -34,5 +34,7 @@ s7_status s7_net_wait_readable(s7_socket s, int timeout_ms);
 s7_status s7_net_listen(const char *address, uint16_t port, s7_socket *out, uint16_t *bound_port);
 /* Accept a client within timeout_ms: S7_ERR_TIMEOUT when none came. */
 s7_status s7_net_accept(s7_socket listener, int timeout_ms, s7_socket *client);
+/* The peer's IPv4 address as a big-endian number (Snap7's event sender); 0 when it has none. */
+uint32_t s7_net_peer_ipv4(s7_socket s);
 
 #endif

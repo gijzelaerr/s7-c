@@ -107,6 +107,39 @@ static void test_client_server() {
     CHECK(client.get_block_info(S7_BLOCK_DB, 1).number == 1);
     CHECK(client.db_get(1, 64).size() == 64);
 
+    // Snap7's extras: offline block info, asynchronous jobs, events, masks and the rw callback
+    s7_block_info info = s7::pg_block_info(client.full_upload(S7_BLOCK_DB, 1));
+    CHECK(info.number == 1 && info.mc7_size > 0);
+    CHECK(throws([&] { s7::pg_block_info(s7::Bytes(40)); }) == S7_ERR_MALFORMED);
+    int completions = 0;
+    client.set_as_callback([&](s7_client_op op, s7_status status) { completions += op == S7_OP_READ_AREA && !status; });
+    s7::Bytes async_out;
+    client.as_db_read(1, 4, 3, async_out);
+    client.wait_as_completion(5000);
+    CHECK(async_out == (s7::Bytes{4, 5, 6}) && completions == 1 && client.exec_time() >= 0);
+    client.set_as_callback(nullptr);
+    int writes = 0;
+    server.set_events_callback([&](const s7_server_event& e) { writes += e.code == S7_EVC_DATA_WRITE; });
+    client.db_write(1, 60, s7::Bytes{1});
+    CHECK(writes == 1);
+    server.set_mask(S7_MASK_EVENT, 0);
+    client.db_write(1, 60, s7::Bytes{1});
+    CHECK(writes == 1 && server.get_mask(S7_MASK_EVENT) == 0);
+    server.set_mask(S7_MASK_EVENT, 0xFFFFFFFFu);
+    server.set_events_callback(nullptr);
+    server.clear_events();
+    client.db_read(1, 0, 1);
+    auto picked = server.pick_event();
+    CHECK(picked && s7::Server::event_text(*picked) == "Read operation completed");
+    server.set_rw_area_callback([](std::uint32_t, const s7_server_access& a, std::uint8_t* data) {
+        if (!a.write) std::memset(data, 0x77, a.size);
+        return true;
+    });
+    CHECK(client.db_read(42, 0, 2) == (s7::Bytes{0x77, 0x77}));
+    server.set_rw_area_callback(nullptr);
+    server.lock_area(S7_AREA_DB, 1);
+    server.unlock_area(S7_AREA_DB, 1);
+
     client.logo_connect("127.0.0.1", 0x1000, 0x2000, port);
     client.logo_write("VW30", 1234);
     CHECK(client.logo_read("VW30") == 1234);

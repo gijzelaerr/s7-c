@@ -98,7 +98,9 @@ def main() -> int:
     failures = 0
     checks = 0
     for mode in modes:
-        output = subprocess.run([str(binary), mode, str(free_port())], capture_output=True, text=True, timeout=600)
+        # Snap7 writes block dates in local time; s7-c's side writes them in UTC
+        env = dict(os.environ, TZ="UTC")
+        output = subprocess.run([str(binary), mode, str(free_port())], capture_output=True, text=True, timeout=600, env=env)
         for line in output.stdout.splitlines():
             suite, operation, server, result = line.split("\t")
             checks += 1

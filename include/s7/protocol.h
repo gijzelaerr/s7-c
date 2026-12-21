@@ -358,6 +358,11 @@ typedef struct s7_block_info {
 } s7_block_info;
 /** Decode the exactly 78-byte block-info payload. */
 s7_status s7_decode_block_info(const uint8_t *payload, size_t size, s7_block_info *info);
+/** Block information from a whole block as s7_client_full_upload() returns it, without a PLC (Snap7's
+ * Cli_GetPgBlockInfo): the 36-byte compact header, whose load size must equal `size`, the MC7 code and the
+ * 56-byte footer with author, family and name. block_type and sub_block_type are both the header's sub-block
+ * type (0x0A for a DB), as Snap7 reports it; checksum and version are 0, as Snap7 leaves them; the dates are the header's 6 bytes (milliseconds, days since 1984), as in s7_decode_block_info(). */
+s7_status s7_decode_pg_block_info(const uint8_t *block, size_t size, s7_block_info *info);
 
 /* --- upload and download ------------------------------------------------------------------ */
 

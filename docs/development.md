@@ -38,6 +38,19 @@ python integration/run.py                       # client, s7-cli, s7-server, Par
 ways, and the `s7-cli` contract checks (`integration/cli.py`). The delete request deliberately differs
 from python-snap7 (it follows Snap7 and s7-lean); `tests/test_requests.c` lists it.
 
+## Native Snap7
+
+`integration/snap7_compat.py` builds Snap7 (davenardella/snap7, the revision s7-lean pins) from source and runs
+s7-c's client against Snap7's server and `s7-server`'s emulator, Snap7's client against both, and Partner
+BSEND/BRECV between s7-c and Snap7 both ways (`integration/native_snap7/`). Every check must pass except uploads and
+downloads against Snap7's server, which does not implement them. A passive Snap7 partner always listens on port
+102, so CI runs it as root; `S7_SNAP7_PARTNERS=0` skips the partner checks. [snap7.md](snap7.md) compares the two
+libraries.
+
+```console
+sudo python3 integration/snap7_compat.py
+```
+
 ## Conventions
 
 - C11 without extensions, `-Wall -Wextra -Wpedantic -Wconversion -Werror`; C++17 for the wrapper.

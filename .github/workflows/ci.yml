@@ -55,6 +55,16 @@ jobs:
       - name: Client, s7-cli and s7-server against python-snap7
         run: python integration/run.py
 
+  snap7:
+    name: Against native Snap7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+      # Root: a passive Snap7 partner always listens on port 102.
+      - name: s7-c's client, server and partner against Snap7's
+        run: sudo python3 integration/snap7_compat.py
+
   docs:
     name: API documentation
     runs-on: ubuntu-latest

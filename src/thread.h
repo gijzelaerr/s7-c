@@ -30,6 +30,8 @@ bool s7_thread_start(s7_thread *t, s7_thread_fn fn, void *argument);
 void s7_thread_join(s7_thread t);
 /* A monotonic clock in milliseconds, and a sleep. */
 uint64_t s7_now_ms(void);
+/* What is left of timeout_ms since `started`, at least 0; a negative timeout never ends (-1). */
+int s7_ms_left(uint64_t started, int timeout_ms);
 void s7_sleep_ms(unsigned ms);
 
 #endif

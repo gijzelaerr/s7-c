@@ -5,6 +5,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "net.h"
+#include "thread.h"
 
 #include <string.h>
 
@@ -131,8 +132,9 @@ s7_status s7_net_connect(const char *host, uint16_t port, int timeout_ms, s7_soc
 }
 
 s7_status s7_net_send_all(s7_socket s, const uint8_t *data, size_t size, int timeout_ms) {
+    uint64_t started = s7_now_ms();
     while (size > 0) {
-        int w = wait_for(s, 1, timeout_ms);
+        int w = wait_for(s, 1, s7_ms_left(started, timeout_ms));
         if (w == 0) return S7_ERR_TIMEOUT;
         if (w < 0) return S7_ERR_IO;
 #ifdef _WIN32
@@ -163,9 +165,10 @@ s7_status s7_net_recv_some(s7_socket s, uint8_t *data, size_t size, int timeout_
 }
 
 s7_status s7_net_recv_exact(s7_socket s, uint8_t *data, size_t size, int timeout_ms) {
+    uint64_t started = s7_now_ms();
     while (size > 0) {
         size_t got;
-        s7_status st = s7_net_recv_some(s, data, size, timeout_ms, &got);
+        s7_status st = s7_net_recv_some(s, data, size, s7_ms_left(started, timeout_ms), &got);
         if (st != S7_OK) return st;
         if (got == 0) return S7_ERR_CLOSED;
         data += got;

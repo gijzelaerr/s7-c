@@ -161,11 +161,19 @@ static uint16_t next_reference(s7_client *c) {
     return c->reference;
 }
 
-/* Send a request and receive the PDU that answers it. */
+/* Send a request and receive the PDU that answers it, skipping up to three stale replies (another reference), as
+   python-snap7 does. */
 static s7_status exchange(s7_client *c, const s7_bytes *request, s7_bytes *reply) {
     if (!c->connected) return S7_ERR_NOT_CONNECTED;
     s7_status st = send_pdu(c, request->data, request->size);
-    if (st == S7_OK) st = receive_pdu(c, reply);
+    uint16_t want, got;
+    bool stale = true;
+    for (int attempt = 0; st == S7_OK && stale && attempt < 4; attempt++) {
+        if (attempt > 0) s7_bytes_free(reply);
+        st = receive_pdu(c, reply);
+        stale = st == S7_OK && s7_pdu_reference(request->data, request->size, &want) == S7_OK &&
+                s7_pdu_reference(reply->data, reply->size, &got) == S7_OK && got != want;
+    }
     return io_failed(c, st);
 }
 
@@ -184,7 +192,7 @@ static s7_status exchange_response(s7_client *c, const s7_bytes *request, s7_byt
 
 static s7_status consume(s7_client *c, s7_status st) {
     /* A malformed or mismatched reply means the stream is out of step. */
-    if (st == S7_ERR_MALFORMED || st == S7_ERR_TRUNCATED) return io_failed(c, S7_ERR_PROTOCOL);
+    if (st == S7_ERR_MALFORMED || st == S7_ERR_TRUNCATED || st == S7_ERR_PROTOCOL) return io_failed(c, S7_ERR_PROTOCOL);
     return st;
 }
 
@@ -244,8 +252,10 @@ s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
 s7_status s7_client_exchange(s7_client *c, const uint8_t *pdu, size_t size, s7_bytes *reply) {
     GUARD(c);
     if (!c || !reply || (size && !pdu)) return S7_ERR_ARGUMENT;
-    s7_bytes request = {(uint8_t *)(uintptr_t)pdu, size};
-    return exchange(c, &request, reply);
+    if (!c->connected) return S7_ERR_NOT_CONNECTED;
+    s7_status st = send_pdu(c, pdu, size);
+    if (st == S7_OK) st = receive_pdu(c, reply);
+    return io_failed(c, st);
 }
 
 /* ---- memory ---- */

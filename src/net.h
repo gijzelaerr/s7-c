@@ -21,7 +21,7 @@ s7_status s7_net_init(void);
 /* Connect to host:port within timeout_ms (every address the name resolves to, in turn). */
 s7_status s7_net_connect(const char *host, uint16_t port, int timeout_ms, s7_socket *out);
 s7_status s7_net_send_all(s7_socket s, const uint8_t *data, size_t size, int timeout_ms);
-/* Read exactly size bytes: S7_ERR_TIMEOUT when they do not arrive in time, S7_ERR_CLOSED at the end of
+/* Read exactly size bytes: S7_ERR_TIMEOUT when they do not all arrive in time, S7_ERR_CLOSED at the end of
    the stream. */
 s7_status s7_net_recv_exact(s7_socket s, uint8_t *data, size_t size, int timeout_ms);
 /* Read what is there (at most size bytes), waiting up to timeout_ms for the first: *got is 0 at the end

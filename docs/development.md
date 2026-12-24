@@ -51,6 +51,16 @@ libraries.
 sudo python3 integration/snap7_compat.py
 ```
 
+## Stress test
+
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+python-snap7 emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests):
+
+```console
+python integration/stress.py -- build/s7-stress
+```
+
 ## Conventions
 
 - C11 without extensions, `-Wall -Wextra -Wpedantic -Wconversion -Werror`; C++17 for the wrapper.

@@ -95,18 +95,28 @@ target_link_libraries(s7-test-partner PRIVATE s7)
 target_compile_options(s7-test-partner PRIVATE ${S7_C_WARNINGS})
 add_test(NAME partner COMMAND s7-test-partner)
 
+add_executable(s7-test-robustness tests/test_robustness.c)
+target_link_libraries(s7-test-robustness PRIVATE s7)
+target_compile_options(s7-test-robustness PRIVATE ${S7_C_WARNINGS})
+add_test(NAME robustness COMMAND s7-test-robustness)
+
+# Driven by integration/stress.py, not by ctest.
+add_executable(s7-stress tests/stress.c)
+target_link_libraries(s7-stress PRIVATE s7)
+target_compile_options(s7-stress PRIVATE ${S7_C_WARNINGS})
+
 add_executable(s7-test-ppi tests/test_ppi.c)
 target_link_libraries(s7-test-ppi PRIVATE s7)
 target_compile_options(s7-test-ppi PRIVATE ${S7_C_WARNINGS})
 add_test(NAME ppi COMMAND s7-test-ppi)
 
 # A scripted PLC over the library's internal sockets and threads.
-add_executable(s7-test-robustness tests/test_robustness.c)
-target_link_libraries(s7-test-robustness PRIVATE s7)
-target_include_directories(s7-test-robustness PRIVATE src)
-target_compile_options(s7-test-robustness PRIVATE ${S7_C_WARNINGS})
-add_test(NAME robustness COMMAND s7-test-robustness)
-set_tests_properties(robustness PROPERTIES TIMEOUT 60)
+add_executable(s7-test-review tests/test_review.c)
+target_link_libraries(s7-test-review PRIVATE s7)
+target_include_directories(s7-test-review PRIVATE src)
+target_compile_options(s7-test-review PRIVATE ${S7_C_WARNINGS})
+add_test(NAME review COMMAND s7-test-review)
+set_tests_properties(review PROPERTIES TIMEOUT 60)
 
 add_executable(s7-test-discovery tests/test_discovery.c)
 target_link_libraries(s7-test-discovery PRIVATE s7)

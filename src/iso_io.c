@@ -1,4 +1,5 @@
 #include "iso_io.h"
+#include "thread.h"
 
 #include <stdlib.h>
 
@@ -15,6 +16,7 @@ s7_status s7_iso_send_tpdu(s7_socket s, const uint8_t *tpdu, size_t size, int ti
 }
 
 s7_status s7_iso_recv_tpdu(s7_socket s, s7_bytes *tpdu, int timeout_ms) {
+    uint64_t started = s7_now_ms();
     uint8_t header[4];
     tpdu->data = NULL;
     tpdu->size = 0;
@@ -23,7 +25,7 @@ s7_status s7_iso_recv_tpdu(s7_socket s, s7_bytes *tpdu, int timeout_ms) {
     if (s7_tpkt_length(header, 4, &length) != S7_OK || length < 4) return S7_ERR_PROTOCOL;
     uint8_t *data = malloc(length - 4 ? length - 4 : 1);
     if (!data) return S7_ERR_NO_MEMORY;
-    s7_status st = s7_net_recv_exact(s, data, length - 4, timeout_ms);
+    s7_status st = s7_net_recv_exact(s, data, length - 4, s7_ms_left(started, timeout_ms));
     if (st != S7_OK) {
         free(data);
         return st;
@@ -42,12 +44,13 @@ s7_status s7_iso_send_pdu(s7_socket s, const uint8_t *pdu, size_t size, int time
 }
 
 s7_status s7_iso_recv_pdu(s7_socket s, s7_bytes *pdu, int timeout_ms) {
+    uint64_t started = s7_now_ms();
     s7_buf joined;
     s7_buf_init(&joined);
     s7_status st;
     for (;;) {
         s7_bytes tpdu;
-        st = s7_iso_recv_tpdu(s, &tpdu, timeout_ms);
+        st = s7_iso_recv_tpdu(s, &tpdu, s7_ms_left(started, timeout_ms));
         if (st != S7_OK) break;
         const uint8_t *data;
         size_t size;

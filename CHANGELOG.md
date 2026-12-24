@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - `s7_client_*` calls skip up to three replies to earlier requests, and close the connection when a reply does not match
   its request. Before, one repeated reply left every later call one reply behind.

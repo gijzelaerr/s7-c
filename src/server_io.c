@@ -61,7 +61,7 @@ struct s7_server {
     s7_mutex rw_lock; /* one rw callback at a time; taken before lock */
 };
 
-static void hook_before(void *context, uint8_t code, uint32_t index);
+static bool hook_before(void *context, uint8_t code, uint32_t index);
 static bool hook_rw(void *context, const s7_server_access *access, uint8_t *data);
 static void hook_after(void *context, const s7_server_access *access);
 
@@ -150,15 +150,18 @@ static bool area_locked(const s7_server *s, uint8_t code, uint32_t index) {
     return false;
 }
 
-static void hook_before(void *context, uint8_t code, uint32_t index) {
+/* Wait until the area is unlocked; false when the server stops first, so a stop does not wait for the lock. */
+static bool hook_before(void *context, uint8_t code, uint32_t index) {
     s7_server *s = context;
     client *me = s->current;
     while (area_locked(s, code, index)) {
+        if (s->stopping) return false;
         s7_mutex_unlock(&s->lock);
         s7_sleep_ms(1);
         s7_mutex_lock(&s->lock);
         s->current = me;
     }
+    return true;
 }
 
 static bool hook_rw(void *context, const s7_server_access *access, uint8_t *data) {
@@ -516,7 +519,11 @@ static void accept_loop(void *argument) {
         reap(s, false);
         s7_socket socket;
         s7_status st = s7_net_accept(s->listener, POLL_MS, &socket);
-        if (st != S7_OK) continue;
+        if (st != S7_OK) {
+            /* e.g. out of file descriptors: the listener stays readable, so do not spin on it */
+            if (st != S7_ERR_TIMEOUT) s7_sleep_ms(10);
+            continue;
+        }
         client *c = calloc(1, sizeof *c);
         if (!c) {
             s7_net_close(socket);
@@ -585,8 +592,8 @@ s7_status s7_server_start(s7_server *s, const char *address, uint16_t port, uint
 void s7_server_stop(s7_server *s) {
     if (!s) return;
     s7_mutex_lock(&s->lock);
-    bool running = s->running;
-    s->stopping = true;
+    bool running = s->running && !s->stopping; /* only one of several callers stops it */
+    if (running) s->stopping = true;
     s7_mutex_unlock(&s->lock);
     if (!running) return;
     s7_thread_join(s->accept_thread);

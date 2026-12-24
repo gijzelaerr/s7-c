@@ -100,6 +100,14 @@ target_link_libraries(s7-test-ppi PRIVATE s7)
 target_compile_options(s7-test-ppi PRIVATE ${S7_C_WARNINGS})
 add_test(NAME ppi COMMAND s7-test-ppi)
 
+# A scripted PLC over the library's internal sockets and threads.
+add_executable(s7-test-robustness tests/test_robustness.c)
+target_link_libraries(s7-test-robustness PRIVATE s7)
+target_include_directories(s7-test-robustness PRIVATE src)
+target_compile_options(s7-test-robustness PRIVATE ${S7_C_WARNINGS})
+add_test(NAME robustness COMMAND s7-test-robustness)
+set_tests_properties(robustness PROPERTIES TIMEOUT 60)
+
 add_executable(s7-test-discovery tests/test_discovery.c)
 target_link_libraries(s7-test-discovery PRIVATE s7)
 target_compile_options(s7-test-discovery PRIVATE ${S7_C_WARNINGS})

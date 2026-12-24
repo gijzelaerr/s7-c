@@ -183,8 +183,8 @@ static uint64_t byte_count(uint8_t wl, uint64_t count) {
     return count;
 }
 
-static void hook_before(s7_server_core *core, uint8_t code, uint32_t index) {
-    if (core->hooks && core->hooks->before) core->hooks->before(core->hooks->context, code, index);
+static bool hook_before(s7_server_core *core, uint8_t code, uint32_t index) {
+    return !core->hooks || !core->hooks->before || core->hooks->before(core->hooks->context, code, index);
 }
 
 static bool hooked_rw(const s7_server_core *core) { return core->hooks && core->hooks->rw; }
@@ -204,7 +204,7 @@ static uint8_t read_area(s7_server_core *core, const spec *s, uint64_t count, co
     *data = NULL;
     *size = 0;
     *scratch = NULL;
-    hook_before(core, s->area, s->db);
+    if (!hook_before(core, s->area, s->db)) return 0x0A;
     if (hooked_rw(core)) {
         if (count > 65535) return 0x05;
         uint8_t *buffer = calloc(count ? (size_t)count : 1, 1);
@@ -239,7 +239,7 @@ static uint8_t hooked_write(s7_server_core *core, const spec *s, const uint8_t *
 }
 
 static uint8_t write_item(s7_server_core *core, const spec *s, const uint8_t *w, size_t n) {
-    hook_before(core, s->area, s->db);
+    if (!hook_before(core, s->area, s->db)) return 0x0A;
     if (hooked_rw(core)) return hooked_write(core, s, w, n);
     s7_server_area *a = s7_server_core_area(core, s->area, s->db);
     if (!a) return 0x0A;
@@ -250,7 +250,7 @@ static uint8_t write_item(s7_server_core *core, const spec *s, const uint8_t *w,
 }
 
 static uint8_t write_bit(s7_server_core *core, const spec *s, const uint8_t *w, size_t n) {
-    hook_before(core, s->area, s->db);
+    if (!hook_before(core, s->area, s->db)) return 0x0A;
     if (hooked_rw(core)) return hooked_write(core, s, w, n);
     s7_server_area *a = s7_server_core_area(core, s->area, s->db);
     if (!a) return 0x0A;

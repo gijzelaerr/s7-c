@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `s7_client_read_tag()` and `s7_client_write_tag()` refuse a DB number above 65535 with `S7_ERR_RANGE`; before, it
+  was cut off, so a tag of DB 65537 read or wrote DB 1.
+- A block list, SZL or other answer in several fragments whose next fragment the PLC refuses is `S7_ERR_PLC` instead
+  of a shortened answer.
+- Server: `s7_server_stop()` and `s7_server_free()` no longer hang while a client waits for a locked area, the waiting
+  write is dropped, and a server that cannot accept clients for a while no longer uses a whole CPU core.
+- `s7_partner_u_send()` refuses data that does not fit when the peer negotiated a very small PDU.
 - Breaking: `s7_client_read_force_table()`, `s7_parse_force_table()`, `s7_force_entry` and
   `s7::Client::read_force_table()` are gone. SZL 0x0025 is not a force table: Siemens defines it as the assignment
   of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an SZL.

@@ -43,7 +43,8 @@ typedef struct {
 } s7_server_access;
 
 /* Calls the core makes while it answers a read or write item; every member may be NULL.
-   - before: just before an area is looked up for an item (the server's area locks wait here).
+   - before: just before an area is looked up for an item (the server's area locks wait here); false answers the
+     item with "object does not exist" (0x0A) and leaves the area alone.
    - rw: when set, items are served by it instead of the registered areas (Snap7's Srv_SetRWAreaCallback):
      a read fills data[0..size) (for a BIT item, the whole byte at `start`; the core takes the bit), a write
      gets the bytes in data (for a BIT item, one byte holding 0 or 1). Return true when served; false answers
@@ -51,7 +52,7 @@ typedef struct {
    - after: when an item has been answered (its access, with its return code). */
 typedef struct {
     void *context;
-    void (*before)(void *context, uint8_t code, uint32_t index);
+    bool (*before)(void *context, uint8_t code, uint32_t index);
     bool (*rw)(void *context, const s7_server_access *access, uint8_t *data);
     void (*after)(void *context, const s7_server_access *access);
 } s7_server_hooks;

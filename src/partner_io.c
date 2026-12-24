@@ -421,7 +421,7 @@ s7_status s7_partner_u_send(s7_partner *p, uint32_t r_id, const uint8_t *const *
     s7_mutex_lock(&p->io_lock);
     s7_socket s = connected_socket(p);
     s7_status st = S7_OK;
-    if (total > (size_t)p->pdu_length - 28)
+    if (total + 28 > p->pdu_length)
         st = S7_ERR_RANGE;
     else if (s == S7_NO_SOCKET)
         st = S7_ERR_NOT_CONNECTED;

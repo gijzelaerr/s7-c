@@ -621,6 +621,7 @@ s7_status s7_client_write_multi(s7_client *c, const s7_multi_item *items, size_t
 s7_status s7_client_read_tag(s7_client *c, const s7_tag *tag, s7_value **values, size_t *count) {
     GUARD(c);
     if (!c || !tag || !values || !count) return S7_ERR_ARGUMENT;
+    if (tag->db > UINT16_MAX) return S7_ERR_RANGE;
     size_t size;
     S7_TRY(s7_tag_size(tag, &size));
     if (size > UINT32_MAX) return S7_ERR_RANGE;
@@ -636,6 +637,7 @@ s7_status s7_client_read_tag(s7_client *c, const s7_tag *tag, s7_value **values,
 s7_status s7_client_write_tag(s7_client *c, const s7_tag *tag, const s7_value *values, size_t count) {
     GUARD(c);
     if (!c || !tag || (count && !values)) return S7_ERR_ARGUMENT;
+    if (tag->db > UINT16_MAX) return S7_ERR_RANGE;
     size_t size;
     S7_TRY(s7_tag_size(tag, &size));
     if (size > UINT32_MAX) return S7_ERR_RANGE;
@@ -681,8 +683,6 @@ static s7_status user_data(s7_client *c, s7_bytes *first, uint16_t first_ref, ui
         if (st == S7_ERR_PLC) {
             c->last_plc_error = r.error ? r.error : r.return_code;
             s7_bytes_free(&reply);
-            /* python-snap7 keeps what it has when a follow-up fragment is refused. */
-            if (fragment > 0) st = S7_OK;
             break;
         }
         if (st != S7_OK) {
@@ -1074,7 +1074,7 @@ s7_status s7_client_download(s7_client *c, s7_block_type type, uint16_t number, 
         size_t n = size - offset < max_slice ? size - offset : max_slice;
         bool last = offset + n == size;
         s7_bytes answer;
-        S7_TRY(s7_encode_download_fragment(sequence, last, block + offset, n, &answer));
+        S7_TRY(io_failed(c, s7_encode_download_fragment(sequence, last, block + offset, n, &answer)));
         offset += n;
         st = io_failed(c, send_pdu(c, answer.data, answer.size));
         s7_bytes_free(&answer);
@@ -1089,7 +1089,7 @@ s7_status s7_client_download(s7_client *c, s7_block_type type, uint16_t number, 
     s7_bytes_free(&pdu);
     if (st != S7_OK) return io_failed(c, S7_ERR_PROTOCOL);
     s7_bytes answer;
-    S7_TRY(s7_encode_download_ended(sequence, &answer));
+    S7_TRY(io_failed(c, s7_encode_download_ended(sequence, &answer)));
     st = io_failed(c, send_pdu(c, answer.data, answer.size));
     s7_bytes_free(&answer);
     return st;

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+  trickled its reply could hold a call for minutes.
+- `s7_client_*` calls skip up to three replies to earlier requests, and close the connection when a reply does not match
+  its request. Before, one repeated reply left every later call one reply behind.
 - Breaking: `s7_client_read_force_table()`, `s7_parse_force_table()`, `s7_force_entry` and
   `s7::Client::read_force_table()` are gone. SZL 0x0025 is not a force table: Siemens defines it as the assignment
   of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an SZL.

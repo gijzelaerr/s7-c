@@ -95,6 +95,16 @@ target_link_libraries(s7-test-partner PRIVATE s7)
 target_compile_options(s7-test-partner PRIVATE ${S7_C_WARNINGS})
 add_test(NAME partner COMMAND s7-test-partner)
 
+add_executable(s7-test-robustness tests/test_robustness.c)
+target_link_libraries(s7-test-robustness PRIVATE s7)
+target_compile_options(s7-test-robustness PRIVATE ${S7_C_WARNINGS})
+add_test(NAME robustness COMMAND s7-test-robustness)
+
+# Driven by integration/stress.py, not by ctest.
+add_executable(s7-stress tests/stress.c)
+target_link_libraries(s7-stress PRIVATE s7)
+target_compile_options(s7-stress PRIVATE ${S7_C_WARNINGS})
+
 add_executable(s7-test-ppi tests/test_ppi.c)
 target_link_libraries(s7-test-ppi PRIVATE s7)
 target_compile_options(s7-test-ppi PRIVATE ${S7_C_WARNINGS})

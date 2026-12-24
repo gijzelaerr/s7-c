@@ -85,3 +85,9 @@ void s7_sleep_ms(unsigned ms) {
     }
 }
 #endif
+
+int s7_ms_left(uint64_t started, int timeout_ms) {
+    if (timeout_ms < 0) return -1;
+    uint64_t passed = s7_now_ms() - started;
+    return passed >= (uint64_t)timeout_ms ? 0 : timeout_ms - (int)passed;
+}

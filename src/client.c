@@ -23,6 +23,10 @@
 #define MAX_VARS 20u
 #define MULTI_READ_MAX_GAP 5u
 #define FRAGMENT_LIMIT 1000u
+#define DEFAULT_PDU 960u
+#define DEFAULT_PARALLEL 8u
+#define MAX_PARALLEL 64u
+#define STALE_LIMIT 3u
 
 /* The arguments of an asynchronous job: whatever its synchronous function takes. */
 typedef struct job_args {
@@ -59,6 +63,7 @@ struct s7_client {
     s7_socket socket;
     bool connected;
     uint16_t pdu_length;
+    size_t parallel; /* read requests the PLC takes at once */
     uint16_t reference;
     uint16_t last_plc_error;
     int timeout_ms;
@@ -78,7 +83,8 @@ void s7_connect_options_init(s7_connect_options *o) {
     o->slot = 2;
     o->connection_type = S7_CONNECTION_PG;
     o->local_tsap = 0x0100;
-    o->pdu_request = 480;
+    o->pdu_request = DEFAULT_PDU;
+    o->max_parallel = DEFAULT_PARALLEL;
     o->timeout_ms = 5000;
 }
 
@@ -225,7 +231,9 @@ s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
     }
     c->connected = true;
     c->reference = 0;
-    s7_setup setup = {1, 1, o->pdu_request ? o->pdu_request : 480};
+    unsigned parallel = o->max_parallel ? o->max_parallel : DEFAULT_PARALLEL;
+    if (parallel > MAX_PARALLEL) parallel = MAX_PARALLEL;
+    s7_setup setup = {(uint16_t)parallel, (uint16_t)parallel, o->pdu_request ? o->pdu_request : DEFAULT_PDU};
     s7_bytes request, reply;
     uint16_t ref = next_reference(c);
     st = s7_encode_setup_communication(ref, &setup, &request);
@@ -239,7 +247,12 @@ s7_status s7_client_connect(s7_client *c, const s7_connect_options *o) {
     if (st == S7_OK) {
         s7_setup negotiated;
         st = s7_decode_setup_communication(&response, ref, &negotiated);
-        if (st == S7_OK) c->pdu_length = negotiated.pdu_length;
+        if (st == S7_OK) {
+            c->pdu_length = negotiated.pdu_length;
+            if (negotiated.max_amq_caller < parallel) parallel = negotiated.max_amq_caller;
+            if (negotiated.max_amq_callee < parallel) parallel = negotiated.max_amq_callee;
+            c->parallel = parallel ? parallel : 1;
+        }
         s7_bytes_free(&reply);
     }
     if (st != S7_OK) {
@@ -260,23 +273,127 @@ s7_status s7_client_exchange(s7_client *c, const uint8_t *pdu, size_t size, s7_b
 
 /* ---- memory ---- */
 
-static s7_status read_chunk(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl, uint32_t count,
-                            uint8_t *out) {
-    s7_bytes request, reply;
-    uint16_t ref = next_reference(c);
-    S7_TRY(s7_encode_read_wl(ref, area, db, start, wl, count, &request));
-    s7_response response;
-    s7_status st = exchange_response(c, &request, &reply, &response);
-    s7_bytes_free(&request);
-    if (st != S7_OK) return st;
+/* Read requests of one operation: build() encodes request i, handle() takes the response to it. */
+typedef struct read_jobs {
+    s7_status (*build)(const s7_client *c, void *context, size_t i, uint16_t reference, s7_bytes *request);
+    s7_status (*handle)(s7_client *c, void *context, size_t i, uint16_t reference, const s7_response *response);
+    void *context;
+    size_t count;
+} read_jobs;
+
+typedef struct pending_read {
+    uint16_t reference;
+    size_t index;
+} pending_read;
+
+static s7_status run_reads_in_turn(s7_client *c, const read_jobs *jobs) {
+    for (size_t i = 0; i < jobs->count; i++) {
+        s7_bytes request, reply;
+        uint16_t ref = next_reference(c);
+        S7_TRY(jobs->build(c, jobs->context, i, ref, &request));
+        s7_response response;
+        s7_status st = exchange_response(c, &request, &reply, &response);
+        s7_bytes_free(&request);
+        if (st != S7_OK) return st;
+        st = jobs->handle(c, jobs->context, i, ref, &response);
+        s7_bytes_free(&reply);
+        S7_TRY(consume(c, st));
+    }
+    return S7_OK;
+}
+
+/* Send read requests, as many on their way at once as the PLC agreed to; handle() may see the replies out of order.
+   After a refusal nothing more is sent, but the replies still on their way are read, so that the connection stays
+   usable; the refusal of the earliest request is returned. */
+static s7_status run_reads(s7_client *c, const read_jobs *jobs) {
+    if (jobs->count <= 1 || c->parallel <= 1) return run_reads_in_turn(c, jobs);
+    if (!c->connected) return S7_ERR_NOT_CONNECTED;
+    pending_read pending[MAX_PARALLEL];
+    size_t waiting = 0, next = 0, failed = 0, stale = 0;
+    uint16_t failed_code = 0;
+    s7_status failure = S7_OK;
+    for (;;) {
+        s7_bytes burst[MAX_PARALLEL];
+        size_t sending = 0;
+        s7_status st = S7_OK;
+        while (failure == S7_OK && next < jobs->count && waiting < c->parallel) {
+            uint16_t ref = next_reference(c);
+            failure = jobs->build(c, jobs->context, next, ref, &burst[sending]);
+            failed = next;
+            if (failure != S7_OK) break;
+            sending++;
+            pending[waiting++] = (pending_read){ref, next++};
+        }
+        if (sending > 0) st = s7_iso_send_pdus(c->socket, burst, sending, c->timeout_ms);
+        for (size_t i = 0; i < sending; i++) s7_bytes_free(&burst[i]);
+        if (st != S7_OK) return io_failed(c, st);
+        if (waiting == 0) break;
+        s7_bytes reply;
+        st = receive_pdu(c, &reply);
+        if (st != S7_OK) return io_failed(c, st);
+        uint16_t got;
+        size_t p = waiting;
+        if (s7_pdu_reference(reply.data, reply.size, &got) == S7_OK)
+            for (p = 0; p < waiting && pending[p].reference != got;) p++;
+        if (p == waiting) {
+            s7_bytes_free(&reply);
+            if (++stale > STALE_LIMIT) return io_failed(c, S7_ERR_PROTOCOL);
+            continue;
+        }
+        stale = 0;
+        pending_read answered = pending[p];
+        pending[p] = pending[--waiting];
+        s7_response response;
+        st = s7_decode_response(reply.data, reply.size, &response);
+        if (st == S7_OK) {
+            if (response.error_class || response.error_code)
+                c->last_plc_error = (uint16_t)(response.error_class << 8 | response.error_code);
+            st = jobs->handle(c, jobs->context, answered.index, answered.reference, &response);
+        } else {
+            st = S7_ERR_PROTOCOL;
+        }
+        s7_bytes_free(&reply);
+        S7_TRY(st == S7_ERR_PLC ? S7_OK : consume(c, st));
+        if (st == S7_ERR_PLC && (failure == S7_OK || answered.index < failed)) {
+            failure = st;
+            failed = answered.index;
+            failed_code = c->last_plc_error;
+        }
+    }
+    if (failure == S7_ERR_PLC) c->last_plc_error = failed_code;
+    return failure;
+}
+
+typedef struct chunked_read {
+    s7_area area;
+    uint16_t db;
+    uint32_t start;
+    s7_word_length wl;
+    uint32_t count, max_chunk, step;
+    uint8_t *out;
+} chunked_read;
+
+static uint32_t chunk_count(const chunked_read *r, size_t i) {
+    uint32_t left = r->count - (uint32_t)i * r->max_chunk;
+    return left < r->max_chunk ? left : r->max_chunk;
+}
+
+static s7_status build_area_read(const s7_client *c, void *context, size_t i, uint16_t ref, s7_bytes *request) {
+    (void)c;
+    const chunked_read *r = context;
+    return s7_encode_read_wl(ref, r->area, r->db, r->start + (uint32_t)i * r->max_chunk * r->step, r->wl,
+                             chunk_count(r, i), request);
+}
+
+static s7_status handle_area_read(s7_client *c, void *context, size_t i, uint16_t ref, const s7_response *response) {
+    const chunked_read *r = context;
     const uint8_t *payload;
     size_t size;
     uint8_t code;
-    st = s7_decode_read_wl(&response, ref, wl, count, &payload, &size, &code);
-    if (st == S7_OK) memcpy(out, payload, size);
+    s7_status st = s7_decode_read_wl(response, ref, r->wl, chunk_count(r, i), &payload, &size, &code);
+    if (st == S7_OK && size > 0) memcpy(r->out + i * r->max_chunk * s7_word_length_size(r->wl), payload, size);
     if (st == S7_ERR_PLC && code != 0xff) c->last_plc_error = code;
-    s7_bytes_free(&reply);
-    return consume(c, st);
+    return st;
 }
 
 static s7_status write_chunk(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
@@ -313,13 +430,10 @@ static s7_status read_area_untimed(s7_client *c, s7_area area, uint16_t db, uint
     if (c->pdu_length < 24 || max_chunk < 1) return S7_ERR_PROTOCOL;
     if (wl == S7_WL_BIT) max_chunk = 1;
     S7_TRY(s7_check_address_range(start, wl, count));
-    if (count == 0) return read_chunk(c, area, db, start, wl, 0, out);
-    for (uint32_t done = 0; done < count;) {
-        uint32_t n = count - done < max_chunk ? count - done : max_chunk;
-        S7_TRY(read_chunk(c, area, db, start + done * element_step(wl), wl, n, out + (size_t)done * width));
-        done += n;
-    }
-    return S7_OK;
+    chunked_read read = {area, db, start, wl, count, max_chunk, element_step(wl), out};
+    /* a read of nothing still asks the PLC once */
+    read_jobs jobs = {build_area_read, handle_area_read, &read, count == 0 ? 1 : (count + max_chunk - 1) / max_chunk};
+    return run_reads(c, &jobs);
 }
 
 s7_status s7_client_read_area(s7_client *c, s7_area area, uint16_t db, uint32_t start, s7_word_length wl,
@@ -457,37 +571,6 @@ s7_status s7_client_db_fill(s7_client *c, uint16_t db, uint8_t filler, size_t si
 
 static bool element_area(s7_area area) { return area == S7_AREA_CT || area == S7_AREA_TM; }
 
-static s7_status read_packet(s7_client *c, const s7_read_packet *packet, s7_bytes *buffers) {
-    s7_range ranges[MAX_VARS];
-    for (size_t i = 0; i < packet->block_count; i++) {
-        const s7_read_block *b = &packet->blocks[i];
-        ranges[i] = (s7_range){(s7_area)b->area, (uint16_t)b->db, b->start, b->length};
-    }
-    s7_bytes request, reply;
-    uint16_t ref = next_reference(c);
-    S7_TRY(s7_encode_multi_read(ref, ranges, packet->block_count, &request));
-    s7_response response;
-    s7_status st = exchange_response(c, &request, &reply, &response);
-    s7_bytes_free(&request);
-    if (st != S7_OK) return st;
-    const uint8_t *data[MAX_VARS];
-    size_t sizes[MAX_VARS], failed;
-    uint8_t code;
-    st = s7_decode_multi_read(&response, ref, packet->block_count, data, sizes, &failed, &code);
-    if (st == S7_ERR_PLC) c->last_plc_error = code;
-    for (size_t i = 0; st == S7_OK && i < packet->block_count; i++) {
-        buffers[i].data = malloc(sizes[i] ? sizes[i] : 1);
-        if (!buffers[i].data) {
-            st = S7_ERR_NO_MEMORY;
-            break;
-        }
-        memcpy(buffers[i].data, data[i], sizes[i]);
-        buffers[i].size = sizes[i];
-    }
-    s7_bytes_free(&reply);
-    return consume(c, st);
-}
-
 /* Copy the items of a block out of its bytes. */
 static s7_status scatter(const s7_read_block *b, const uint8_t *data, size_t size, s7_multi_item *items) {
     for (size_t k = 0; k < b->item_count; k++) {
@@ -496,6 +579,41 @@ static s7_status scatter(const s7_read_block *b, const uint8_t *data, size_t siz
         memcpy(it->data, data + (it->start - b->start), it->size);
     }
     return S7_OK;
+}
+
+/* Whether a packet is a single block that takes several requests, or that has nothing to read. */
+static bool needs_own_read(const s7_read_packet *packet, uint32_t max_block) {
+    return packet->block_count == 1 && (packet->blocks[0].length > max_block || packet->blocks[0].length == 0);
+}
+
+/* The packets of a read plan that take one request each. */
+typedef struct packet_reads {
+    const s7_read_packet **packets;
+    s7_multi_item *items;
+} packet_reads;
+
+static s7_status build_packet_read(const s7_client *c, void *context, size_t i, uint16_t ref, s7_bytes *request) {
+    (void)c;
+    const s7_read_packet *packet = ((const packet_reads *)context)->packets[i];
+    s7_range ranges[MAX_VARS];
+    for (size_t k = 0; k < packet->block_count; k++) {
+        const s7_read_block *b = &packet->blocks[k];
+        ranges[k] = (s7_range){(s7_area)b->area, (uint16_t)b->db, b->start, b->length};
+    }
+    return s7_encode_multi_read(ref, ranges, packet->block_count, request);
+}
+
+static s7_status handle_packet_read(s7_client *c, void *context, size_t i, uint16_t ref, const s7_response *response) {
+    const packet_reads *r = context;
+    const s7_read_packet *packet = r->packets[i];
+    const uint8_t *data[MAX_VARS];
+    size_t sizes[MAX_VARS], failed;
+    uint8_t code;
+    s7_status st = s7_decode_multi_read(response, ref, packet->block_count, data, sizes, &failed, &code);
+    if (st == S7_ERR_PLC) c->last_plc_error = code;
+    for (size_t k = 0; st == S7_OK && k < packet->block_count; k++)
+        st = scatter(&packet->blocks[k], data[k], sizes[k], r->items);
+    return st;
 }
 
 static s7_status read_multi_untimed(s7_client *c, s7_multi_item *items, size_t count) {
@@ -545,10 +663,10 @@ static s7_status read_multi_untimed(s7_client *c, s7_multi_item *items, size_t c
                 s7_read_block *blk = &plan.packets[p].blocks[b];
                 for (size_t k = 0; k < blk->item_count; k++) blk->items[k] = positions[blk->items[k]];
             }
-        /* Single-block packets are plain reads; the others are multi-item reads, in plan order. */
+        /* A block that does not fit one reply is a read of its own; the others go in plan order. */
         for (size_t p = 0; st == S7_OK && p < plan.packet_count; p++) {
             const s7_read_packet *packet = &plan.packets[p];
-            if (packet->block_count != 1) continue;
+            if (!needs_own_read(packet, max_block)) continue;
             const s7_read_block *b = &packet->blocks[0];
             uint8_t *buffer = malloc(b->length ? b->length : 1);
             if (!buffer) {
@@ -560,16 +678,13 @@ static s7_status read_multi_untimed(s7_client *c, s7_multi_item *items, size_t c
             if (st == S7_OK) st = scatter(b, buffer, b->length, items);
             free(buffer);
         }
-        for (size_t p = 0; st == S7_OK && p < plan.packet_count; p++) {
-            const s7_read_packet *packet = &plan.packets[p];
-            if (packet->block_count == 1) continue;
-            s7_bytes buffers[MAX_VARS];
-            memset(buffers, 0, sizeof buffers);
-            st = read_packet(c, packet, buffers);
-            for (size_t b = 0; st == S7_OK && b < packet->block_count; b++)
-                st = scatter(&packet->blocks[b], buffers[b].data, buffers[b].size, items);
-            for (size_t b = 0; b < packet->block_count; b++) s7_bytes_free(&buffers[b]);
-        }
+        packet_reads planned = {calloc(plan.packet_count ? plan.packet_count : 1, sizeof *planned.packets), items};
+        if (st == S7_OK && !planned.packets) st = S7_ERR_NO_MEMORY;
+        read_jobs jobs = {build_packet_read, handle_packet_read, &planned, 0};
+        for (size_t p = 0; st == S7_OK && p < plan.packet_count; p++)
+            if (!needs_own_read(&plan.packets[p], max_block)) planned.packets[jobs.count++] = &plan.packets[p];
+        if (st == S7_OK) st = run_reads(c, &jobs);
+        free(planned.packets);
         s7_read_plan_free(&plan);
     }
     free(reads);

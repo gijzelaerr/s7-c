@@ -11,7 +11,7 @@ arrays the caller releases with `free()`, as each header says. The C++ wrapper (
 #include <s7/client.h>
 
 s7_connect_options options;
-s7_connect_options_init(&options); /* port 102, rack 0, slot 2, PDU 480, 5 s timeout */
+s7_connect_options_init(&options); /* port 102, rack 0, slot 2, PDU 960, 8 reads at once, 5 s timeout */
 options.host = "192.168.1.10";
 options.slot = 1;                  /* S7-1200/1500 (PUT/GET must be allowed) */
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests. The client sends up
+  to 8 read requests before it waits for the first reply; the new `max_parallel` in `s7_connect_options` changes that,
+  and the PLC grants at most its own number (an S7-1215C and an S7-1512SP: 3). It asks for a PDU length of 960 instead
+  of 480, which halves the requests of a long read or write on an S7-1500. Writes still go one at a time.
 - `s7_client_read_tag()` and `s7_client_write_tag()` refuse a DB number above 65535 with `S7_ERR_RANGE`; before, it
   was cut off, so a tag of DB 65537 read or wrote DB 1.
 - A block list, SZL or other answer in several fragments whose next fragment the PLC refuses is `S7_ERR_PLC` instead

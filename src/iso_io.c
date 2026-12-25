@@ -43,6 +43,26 @@ s7_status s7_iso_send_pdu(s7_socket s, const uint8_t *pdu, size_t size, int time
     return st;
 }
 
+s7_status s7_iso_send_pdus(s7_socket s, const s7_bytes *pdus, size_t count, int timeout_ms) {
+    s7_buf frames;
+    s7_buf_init(&frames);
+    s7_status st = S7_OK;
+    for (size_t i = 0; st == S7_OK && i < count; i++) {
+        s7_bytes dt, frame;
+        st = s7_encode_cotp_dt(pdus[i].data, pdus[i].size, &dt);
+        if (st != S7_OK) break;
+        st = s7_encode_tpkt(dt.data, dt.size, &frame);
+        s7_bytes_free(&dt);
+        if (st != S7_OK) break;
+        s7_buf_append(&frames, frame.data, frame.size);
+        s7_bytes_free(&frame);
+        if (frames.failed) st = S7_ERR_NO_MEMORY;
+    }
+    if (st == S7_OK) st = s7_net_send_all(s, frames.data, frames.size, timeout_ms);
+    s7_buf_free(&frames);
+    return st;
+}
+
 s7_status s7_iso_recv_pdu(s7_socket s, s7_bytes *pdu, int timeout_ms) {
     uint64_t started = s7_now_ms();
     s7_buf joined;

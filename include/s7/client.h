@@ -34,10 +34,14 @@ typedef struct s7_connect_options {
     unsigned connection_type; /**< S7_CONNECTION_PG */
     uint16_t local_tsap;      /**< 0x0100 */
     uint16_t remote_tsap;     /**< 0: connection_type << 8 | rack << 5 | slot */
-    uint16_t pdu_request;     /**< the PDU length to ask for: 480 */
+    uint16_t pdu_request;     /**< the PDU length to ask for: 960; the PLC grants at most its own */
     int timeout_ms;           /**< connect and per-request timeout: 5000 */
     /** Connect through the CPU at host, rack and slot to this target on another S7 subnet (NULL: direct). */
     const s7_routing_target *route;
+    /** How many read requests may be on their way at once: 8 (also for 0). It is asked for at connect and the PLC
+        grants at most its own number (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes
+        always go. */
+    unsigned max_parallel;
 } s7_connect_options;
 
 /** Fill in the defaults. */

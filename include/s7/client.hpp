@@ -29,9 +29,10 @@ struct ConnectOptions {
     unsigned connection_type = S7_CONNECTION_PG;
     std::uint16_t local_tsap = 0x0100;
     std::uint16_t remote_tsap = 0;  ///< 0: derived from the connection type, rack and slot
-    std::uint16_t pdu_request = 480;
+    std::uint16_t pdu_request = 960;  ///< the PLC grants at most its own
     int timeout_ms = 5000;
     const s7_routing_target* route = nullptr;
+    unsigned max_parallel = 8;  ///< read requests on their way at once; the PLC grants at most its own number
 };
 
 /// One item of Client::read_multi() and Client::write_multi(): `size` bytes (timers and counters: elements).
@@ -98,6 +99,7 @@ public:
         o.remote_tsap = options.remote_tsap;
         o.pdu_request = options.pdu_request;
         o.timeout_ms = options.timeout_ms;
+        o.max_parallel = options.max_parallel;
         o.route = options.route;
         check(s7_client_connect(get(), &o), "connect");
     }

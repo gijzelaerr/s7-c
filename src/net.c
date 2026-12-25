@@ -134,6 +134,16 @@ s7_status s7_net_connect(const char *host, uint16_t port, int timeout_ms, s7_soc
 s7_status s7_net_send_all(s7_socket s, const uint8_t *data, size_t size, int timeout_ms) {
     uint64_t started = s7_now_ms();
     while (size > 0) {
+#ifdef MSG_DONTWAIT
+        /* Usually there is room: ask only when there is not. */
+        ssize_t now = send(s, data, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (now > 0) {
+            data += now;
+            size -= (size_t)now;
+            continue;
+        }
+        if (now < 0 && errno != EINTR && !WOULD_BLOCK(errno)) return S7_ERR_IO;
+#endif
         int w = wait_for(s, 1, s7_ms_left(started, timeout_ms));
         if (w == 0) return S7_ERR_TIMEOUT;
         if (w < 0) return S7_ERR_IO;
@@ -168,6 +178,17 @@ s7_status s7_net_recv_exact(s7_socket s, uint8_t *data, size_t size, int timeout
     uint64_t started = s7_now_ms();
     while (size > 0) {
         size_t got;
+#ifdef MSG_DONTWAIT
+        /* The rest of a frame has usually arrived with its header: wait only when it has not. */
+        ssize_t now = recv(s, data, size, MSG_DONTWAIT);
+        if (now == 0) return S7_ERR_CLOSED;
+        if (now > 0) {
+            data += now;
+            size -= (size_t)now;
+            continue;
+        }
+        if (errno != EINTR && !WOULD_BLOCK(errno)) return S7_ERR_IO;
+#endif
         s7_status st = s7_net_recv_some(s, data, size, s7_ms_left(started, timeout_ms), &got);
         if (st != S7_OK) return st;
         if (got == 0) return S7_ERR_CLOSED;

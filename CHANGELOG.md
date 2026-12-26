@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `s7_render_plc4x` keeps the number of elements of a BOOL array. `DB1.DBX9.4:BOOL[6]` was written as
+  `DB1.DBX9.4:BOOL`, which reads back as a single bit.
+
 ## 0.2.0 (2026-12-25)
 
 - Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests. The client sends up

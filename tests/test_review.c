@@ -119,8 +119,20 @@ static void test_stop_with_locked_area(void) {
     s7_server_free(server);
 }
 
+static void test_bool_array_text(void) {
+    static const char *addresses[] = {"DB1.DBX9.4:BOOL[6]", "M9.4:BOOL[6]", "I0.0:BOOL[16]"};
+    for (size_t i = 0; i < 3; i++) {
+        s7_tag tag;
+        s7_tag_dialect dialect;
+        char text[64];
+        CHECK(s7_parse_tag(addresses[i], strlen(addresses[i]), true, &tag, &dialect) == S7_OK);
+        CHECK(s7_render_plc4x(&tag, text, sizeof text, NULL) == S7_OK && strcmp(text, addresses[i]) == 0);
+    }
+}
+
 int main(void) {
     test_tag_db_number();
+    test_bool_array_text();
     test_refused_fragment();
     test_stop_with_locked_area();
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);

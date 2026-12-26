@@ -433,6 +433,14 @@ static void putf(char *out, size_t capacity, size_t *used, unsigned long value) 
 
 static void puts_(char *out, size_t capacity, size_t *used, const char *s) { put(out, capacity, used, s, strlen(s)); }
 
+/* The number of elements of an array, as `[5]`. */
+static void put_count(char *out, size_t capacity, size_t *used, const s7_tag *tag) {
+    if (tag->count <= 1) return;
+    puts_(out, capacity, used, "[");
+    putf(out, capacity, used, tag->count);
+    puts_(out, capacity, used, "]");
+}
+
 s7_status s7_render_plc4x(const s7_tag *tag, char *out, size_t capacity, size_t *length_out) {
     if (capacity == 0) return S7_ERR_RANGE;
     size_t used = 0;
@@ -447,6 +455,7 @@ s7_status s7_render_plc4x(const s7_tag *tag, char *out, size_t capacity, size_t 
             puts_(out, capacity, &used, ".");
             putf(out, capacity, &used, tag->bit);
             puts_(out, capacity, &used, ":BOOL");
+            put_count(out, capacity, &used, tag);
             goto done;
         }
         puts_(out, capacity, &used, ":");
@@ -458,15 +467,12 @@ s7_status s7_render_plc4x(const s7_tag *tag, char *out, size_t capacity, size_t 
         puts_(out, capacity, &used, ".");
         putf(out, capacity, &used, tag->bit);
         puts_(out, capacity, &used, ":BOOL");
+        put_count(out, capacity, &used, tag);
         goto done;
     }
     puts_(out, capacity, &used, ":");
     put(out, capacity, &used, type.p, type.n);
-    if (text_type(type, &length) == TEXT_NONE && tag->count > 1) {
-        puts_(out, capacity, &used, "[");
-        putf(out, capacity, &used, tag->count);
-        puts_(out, capacity, &used, "]");
-    }
+    if (text_type(type, &length) == TEXT_NONE) put_count(out, capacity, &used, tag);
 done:
     out[used < capacity ? used : capacity - 1] = '\0';
     if (length_out != NULL) *length_out = used;

@@ -201,11 +201,12 @@ s7_status s7_client_db_read_string(s7_client *c, uint16_t db, uint32_t offset, u
     uint8_t data[2 + 255];
     s7_status st = s7_client_db_read(c, db, offset, data, 2);
     if (st != S7_OK) return st;
-    st = s7_client_db_read(c, db, offset, data, 2 + (size_t)data[0]);
+    size_t size = 2 + (size_t)data[0]; /* the second reply may declare another length */
+    st = s7_client_db_read(c, db, offset, data, size);
     if (st != S7_OK) return st;
     const uint8_t *text;
     size_t n;
-    st = s7_decode_string(data, 2 + (size_t)data[0], &text, &n);
+    st = s7_decode_string(data, size, &text, &n);
     if (st != S7_OK) return st;
     if (n > capacity) return S7_ERR_RANGE;
     if (n > 0) memcpy(chars, text, n);

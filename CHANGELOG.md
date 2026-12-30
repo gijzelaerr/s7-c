@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-30)
 
+- `s7_client_db_read_string()` (`s7::Client::db_read_string()`) checks the string against the bytes it asked for. It
+  reads the string's header first and then the whole string; when the second reply declared a longer string than the
+  first, it returned up to 253 bytes of the program's own uninitialized memory as text. It is now `S7_ERR_TRUNCATED`.
 - `s7_render_plc4x` keeps the number of elements of a BOOL array. `DB1.DBX9.4:BOOL[6]` was written as
   `DB1.DBX9.4:BOOL`, which reads back as a single bit.
 

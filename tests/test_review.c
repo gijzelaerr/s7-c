@@ -7,6 +7,7 @@
 #include "iso_io.h"
 #include "s7/client.h"
 #include "s7/server_io.h"
+#include "s7/typed.h"
 #include "thread.h"
 
 static int failures;
@@ -95,6 +96,51 @@ static void test_refused_fragment(void) {
     s7_net_close(listener);
 }
 
+/* A PLC whose STRING declares another length in the second reply than in the first. */
+static void growing_string(void *argument) {
+    s7_socket listener = *(s7_socket *)argument, s;
+    if (s7_net_accept(listener, 5000, &s) != S7_OK) return;
+    s7_bytes b;
+    static const uint8_t cc[] = {9, 0xD0, 0, 1, 0, 1, 0, 0xC0, 1, 0x0A};
+    if (s7_iso_recv_tpdu(s, &b, 5000) == S7_OK) s7_bytes_free(&b);
+    s7_iso_send_tpdu(s, cc, sizeof cc, 5000);
+    static const uint8_t setup[] = {0x32, 3, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0xF0, 0, 0, 1, 0, 1, 1, 0xE0};
+    static const uint8_t header[] = {0x32, 3, 0, 0, 0, 0, 0, 2, 0, 6, 0, 0, 4, 1, 0xFF, 4, 0, 16, 1, 1};
+    static const uint8_t longer[] = {0x32, 3, 0, 0, 0, 0, 0, 2, 0, 7, 0, 0, 4, 1, 0xFF, 4, 0, 24, 254, 254, 'A'};
+    const struct {
+        const uint8_t *data;
+        size_t size;
+    } replies[] = {{setup, sizeof setup}, {header, sizeof header}, {longer, sizeof longer}};
+    for (size_t i = 0; i < 3; i++) {
+        if (s7_iso_recv_pdu(s, &b, 5000) != S7_OK) break;
+        uint8_t reply[64];
+        memcpy(reply, replies[i].data, replies[i].size);
+        memcpy(reply + 4, b.data + 4, 2); /* the request's reference */
+        s7_bytes_free(&b);
+        s7_iso_send_pdu(s, reply, replies[i].size, 5000);
+    }
+    size_t got;
+    uint8_t rest[16];
+    s7_net_recv_some(s, rest, sizeof rest, 5000, &got); /* until the client leaves */
+    s7_net_close(s);
+}
+
+static void test_growing_string(void) {
+    s7_socket listener;
+    uint16_t port = 0;
+    CHECK(s7_net_listen("127.0.0.1", 0, &listener, &port) == S7_OK);
+    s7_thread thread;
+    CHECK(s7_thread_start(&thread, growing_string, &listener));
+    s7_client *client = connect_to(port);
+    uint8_t chars[254];
+    size_t length = 0;
+    CHECK(s7_client_db_read_string(client, 1, 0, chars, sizeof chars, &length) == S7_ERR_TRUNCATED);
+    CHECK(length == 0);
+    s7_client_free(client);
+    s7_thread_join(thread);
+    s7_net_close(listener);
+}
+
 static void stop_server(void *argument) { s7_server_stop(argument); }
 
 static void test_stop_with_locked_area(void) {
@@ -134,6 +180,7 @@ int main(void) {
     test_tag_db_number();
     test_bool_array_text();
     test_refused_fragment();
+    test_growing_string();
     test_stop_with_locked_area();
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);
     return failures ? 1 : 0;
